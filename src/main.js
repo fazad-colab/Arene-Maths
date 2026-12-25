@@ -21,6 +21,8 @@ import { packFighters } from './snap.js';
 import { sfx, buzz, feedback } from './fx.js';
 import { openCampaign } from './screens/campaign.js';
 import { openBattleMenu } from './screens/battle.js';
+import { openRanked } from './screens/ranked.js';
+import { clashOpts } from './verify.js';
 import { openForge, clashWeapons } from './screens/forge.js';
 import { openBook } from './screens/book.js';
 import { auditGame } from './sheriff.js';
@@ -35,6 +37,7 @@ const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } cat
 let G = null, cfg = load('omnimath.cfg', { mode: 'solo', level: 1, role: 'analyste', diff: 'normal' });
 let forged = null, rng = makeRng(1), sel = null, selCard = null, param = null, exprAst = null, timer = null, left = 0, humanTurn = false;
 let stage = null, REC = null, whyList = [], lastRec = null;
+let RK = null, turnT0 = 0;   // RK : partie classée en cours (graine du serveur, enregistrement des coups pour le rejeu)
 const HUMAN = 't0p0';
 let ST = null, LAST = [], tense = false, lastProgress = 0, folded = false, coachOn = true;
 const mkStats = () => ({ dealt: {}, taken: {}, best: { v: 0, who: '', card: '' }, cards: {} });
@@ -196,6 +199,7 @@ function initMenu() {
   $('m-free').onclick = openSetup;
   $('m-puz').onclick = openPuzzleList;
   $('m-battle').onclick = openBattleMenu;
+  $('m-ranked').onclick = () => openRanked({ startClash: (rk) => startGame(null, rk) });
   $('m-forge').onclick = () => openForge();
   $('m-book').onclick = openBook;
   $('m-daily').onclick = openDaily;
@@ -232,8 +236,8 @@ function initMenu() {
 const startStage = (s) => startGame(s);
 
 // ---------- Partie ----------
-function startGame(st) {
-  coachOn = settings().coach !== false;
+function startGame(st, rk = null) {
+  coachOn = !rk && settings().coach !== false;
   stopTimer();
   gen++; pendingQ.length = 0; paused = false; reactLeft = 0; incoming = false; gaugeHold = 0;
   ST = mkStats(); LAST = []; tense = false; folded = false; lastProgress = performance.now();
@@ -241,13 +245,15 @@ function startGame(st) {
   $('explain').classList.add('hidden');
   stage = st;
   let opts;
-  if (st) opts = { mode: st.mode, level: st.level, humanRole: st.role ?? 'analyste', allowed: st.allowed ?? null };
+  RK = rk ? { ...rk, rec: { v: 1, kind: 'clash', level: rk.level, seed: rk.seed, diff: rk.diff, weapons: rk.weapons.map((w) => ({ src: w.src, name: w.name, cert: w.cert })), ev: [], claim: null } } : null;
+  if (rk) opts = { mode: 'solo', level: rk.level };
+  else if (st) opts = { mode: st.mode, level: st.level, humanRole: st.role ?? 'analyste', allowed: st.allowed ?? null };
   else {
     const tp = teacherPreset();
     opts = { mode: cfg.mode, level: tp ? tp.level : cfg.level, humanRole: cfg.role, allowed: tp ? tp.allowed : null, noExpr: tp ? tp.noExpr : false, turnSeconds: tp ? tp.seconds : null };
   }
-  G = newGame(opts);
-  const diff = st ? st.diff : cfg.diff;
+  G = rk ? newGame(clashOpts({ level: rk.level, seed: rk.seed, weapons: rk.weapons })) : newGame(opts);
+  const diff = rk ? rk.diff : st ? st.diff : cfg.diff;
   G.diff = diff;
   { // personnalisation : nom du joueur, noms des alliés, voix
     const pf = getProfile();
@@ -256,11 +262,11 @@ function startGame(st) {
     assignVoices(G.fighters, HUMAN, pf.pitch);
     G.teamName = pf.teamName;
   }
-  rng = makeRng(Date.now() & 0xffffffff);
+  rng = makeRng(rk ? rk.seed : Date.now() & 0xffffffff);
   sel = G.fighters.find((f) => f.team === 1).id; selCard = null; param = null; exprAst = null; whyList = [];
   REC = { id: Date.now(), date: new Date().toLocaleString(), title: st ? L(st.title) : `${t('mode.' + opts.mode)} · ${t('lvl.' + opts.level)}`, mode: opts.mode, level: opts.level, steps: [], result: '' };
   $('log').innerHTML = '';
-  $('expr-in').value = ''; $('expr-box').classList.toggle('hidden', !!G.noExpr);
+  $('expr-in').value = ''; $('expr-box').classList.toggle('hidden', !!G.noExpr); $('expr-in').readOnly = !!rk; $('btn-explain').classList.toggle('hidden', !!rk);
   show('game');
   enterGameView();
   applyHud();
@@ -314,6 +320,7 @@ function doMove(mv) {
   if (result.illegal) return result;
   G = state;
   { const an = auditGame(G); if (an.length && !G.flagged) { G.flagged = true; const q = progress(); q.sheriff = q.sheriff ?? { flags: 0 }; q.sheriff.flags++; saveProgress(q); chatSheriff(L(an[0])); } }
+  if (RK && mv.actor === HUMAN) { const m = { kind: mv.kind, target: mv.target ?? mv.actor }; if (mv.kind === 'card') { m.card = mv.card; m.param = mv.param ?? null; } if (mv.kind === 'expr') { m.src = mv.src; m.name = mv.name ?? null; } RK.rec.ev.push(['mv', m, Math.round(performance.now() - turnT0)]); }
   if (mv.actor !== HUMAN && target.team === 0) incoming = true;
   const afterT = byId(G, target.id);
   const removed = PTS.filter((x) => contains(beforeT.D, x) && !contains(afterT.D, x));
@@ -360,6 +367,13 @@ function renderEndStats() {
 }
 function finish() {
   stopTimer();
+  if (RK) {
+    const rk = RK; RK = null;
+    rk.rec.claim = { winner: winner(G), rounds: G.round, pv: Math.round(pvF(byId(G, HUMAN)) * 10) / 10 };
+    sfx(winner(G) === 0 ? 'win' : 'lose'); arena.stop(); stopVoice(); music.go('menu');
+    later(() => rk.done(rk.rec, G), 400);
+    return;
+  }
   const w = winner(G);
   const win = w === 0;
   $('end-title').textContent = t(w === 0 ? 'end.win' : w === 1 ? 'end.lose' : 'end.draw');
@@ -389,7 +403,7 @@ function finish() {
 
 // ---------- Tour humain ----------
 function startHuman() {
-  humanTurn = true; lastProgress = performance.now();
+  humanTurn = true; lastProgress = performance.now(); turnT0 = performance.now();
   { const m2 = G.fighters.find((f) => f.team === 0 && f.alive && f.id !== HUMAN); if (m2 && Math.random() < 0.3) S(m2, Math.random() < 0.7 ? 'tactic' : 'chat'); }
   selCard = null; param = null; exprAst = null; $('expr-in').value = '';
   const foe = G.fighters.find((f) => f.team === 1 && f.alive);
@@ -439,7 +453,7 @@ const extraOf = () => (forged && exprAst ? copyExtra($('expr-in').value) : 0);
 function renderChips() {
   const box = $('forge-chips');
   if (!G || G.noExpr) { box.innerHTML = ''; return; }
-  const mine = clashWeapons().filter((w) => { try { return levelOfAst(parse(w.src)) <= G.level; } catch { return false; } });
+  const mine = clashWeapons().filter((w) => { try { return levelOfAst(parse(w.src)) <= G.level && (!G.weaponsOnly || (G.armory?.[0] ?? []).includes(w.src.trim())); } catch { return false; } });
   const cp = (G.copied ?? []).filter((x) => x.team !== 0);
   box.innerHTML = (mine.length ? `<span class="fc-t" title="${esc(t('fg.chips'))}">⚒</span>${mine.map((w) => `<button class="fc" data-w="${w.id}">${esc(w.name)} <small>⚡${w.cost}</small></button>`).join('')}` : '')
     + (cp.length ? `<span class="fc-t" title="${esc(t('fg.copied'))}">📋</span>${cp.map((c, i) => `<button class="fc cp" data-c="${i}">${esc(c.name || c.src)}</button>`).join('')}` : '');
@@ -705,7 +719,10 @@ function moveHuman(x) {
   const p = snapToDomain(me.D, x);
   if (p === null) return;
   const r = moveTo(G, HUMAN, p);
-  if (r.ok) { G = r.state; sfx('click'); render(); }
+  if (r.ok) {
+    G = r.state; sfx('click'); render();
+    if (RK) { const ev = RK.rec.ev; if (ev.length && ev[ev.length - 1][0] === 'pos') ev.pop(); ev.push(['pos', p]); }
+  }
 }
 
 function boot() {

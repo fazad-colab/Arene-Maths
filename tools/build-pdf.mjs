@@ -10,8 +10,8 @@ const R = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..') + '/'
 const req = createRequire(process.env.PW_DIR ?? '/opt/node-tools/node_modules/');
 const { chromium } = req('playwright');
 const BOOKS = [
-  { md: 'docs/LIVRE-ARENE.md', pdf: 'docs/Arene-Mathematique-Le-Livre.pdf', lang: 'fr', title: 'ARÈNE MATHÉMATIQUE', sub: 'Le Livre — un manga en mots', by: 'Projet OmniMath · Fazad Nassur · v1.5.5', foot: 'Arène Mathématique — Le Livre · © 2026 Fazad Nassur — OmniMath · tous droits réservés', pg: 'Page' },
-  { md: 'docs/LIVRE-ARENE.en.md', pdf: 'docs/Mathematical-Arena-The-Book.pdf', lang: 'en', title: 'MATHEMATICAL ARENA', sub: 'The Book — a manga in words', by: 'An OmniMath project · Fazad Nassur · v1.5.5', foot: 'Mathematical Arena — The Book · © 2026 Fazad Nassur — OmniMath · all rights reserved', pg: 'Page' },
+  { md: 'docs/LIVRE-ARENE.md', pdf: 'docs/Arene-Mathematique-Le-Livre.pdf', lang: 'fr', title: 'ARÈNE MATHÉMATIQUE', sub: 'Le Livre — un manga en mots', by: 'Projet OmniMath · Fazad Nassur · v1.5.6', foot: 'Arène Mathématique — Le Livre · © 2026 Fazad Nassur — OmniMath · tous droits réservés', pg: 'Page' },
+  { md: 'docs/LIVRE-ARENE.en.md', pdf: 'docs/Mathematical-Arena-The-Book.pdf', lang: 'en', title: 'MATHEMATICAL ARENA', sub: 'The Book — a manga in words', by: 'An OmniMath project · Fazad Nassur · v1.5.6', foot: 'Mathematical Arena — The Book · © 2026 Fazad Nassur — OmniMath · all rights reserved', pg: 'Page' },
 ];
 const CSS = `
 @page { size: A5; margin: 16mm 13mm 18mm 13mm; }

@@ -1,10 +1,10 @@
 // Service worker : tout le jeu fonctionne hors ligne après le premier chargement.
-const CACHE = 'omnimath-arene-v1550';
+const CACHE = 'omnimath-arene-v1560';
 const SHELL = [
   './', './index.html', './style.css', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png',
   './src/main.js', './src/ai.js', './src/store.js', './src/fx.js', './src/i18n.js', './src/util.js', './src/campaign.js', './src/arena.js', './src/hud.js', './src/rig.js', './src/music.js', './src/snap.js', './src/chat.js', './src/screens/profile.js',
   './src/lang/fr.js', './src/lang/en.js', './src/lang/shi.js',
-  './src/screens/campaign.js', './src/screens/trials.js', './src/screens/battle.js', './src/battle/engine.js', './src/classes.js', './src/sheriff.js', './src/screens/forge.js', './src/screens/book.js', './src/screens/legal.js', './src/native.js', './docs/LEGAL.fr.md', './docs/LEGAL.en.md', './docs/LIVRE-ARENE.en.md', './legal.html', './docs/LIVRE-ARENE.md', './src/engine/puzzles2.js', './src/engine/trials.js', './src/screens/puzzles.js', './src/screens/counter.js', './src/screens/replay.js', './src/screens/settings.js',
+  './src/screens/campaign.js', './src/screens/trials.js', './src/screens/battle.js', './src/battle/engine.js', './src/classes.js', './src/sheriff.js', './src/screens/forge.js', './src/screens/book.js', './src/screens/legal.js', './src/screens/ranked.js', './src/ranked.js', './src/config.js', './src/verify.js', './src/native.js', './docs/LEGAL.fr.md', './docs/LEGAL.en.md', './docs/LIVRE-ARENE.en.md', './legal.html', './docs/LIVRE-ARENE.md', './src/engine/puzzles2.js', './src/engine/trials.js', './src/screens/puzzles.js', './src/screens/counter.js', './src/screens/replay.js', './src/screens/settings.js',
   './src/engine/complex.js', './src/engine/ast.js', './src/engine/parser.js', './src/engine/intervals.js', './src/engine/domain.js',
   './src/engine/calculus.js', './src/engine/game.js', './src/engine/explain.js', './src/engine/counter.js', './src/engine/puzzles.js', './src/engine/props.js', './src/engine/limits.js',
   './vendor/katex/katex.min.css', './vendor/katex/katex.min.js',

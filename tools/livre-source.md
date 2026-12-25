@@ -227,7 +227,33 @@ En **Battle**, personne ne copie tes compétences forgées. En **Clash**, la rè
 - **Clash** : énergie entre 0 et 10, PV jamais au-dessus de 200, aucune forme anormalement grande, aucun bonus de PV illégitime.
 - **Armes** : le sceau est revérifié à chaque chargement, et le **coût est recalculé par le moteur** à chaque coup : on ne peut pas jouer une arme forte à bas prix en trichant sur le coût.
 
-**LA VÉRITÉ SUR LA TRICHE.** Aujourd’hui, le jeu tourne **sur ton appareil** : un utilisateur très déterminé qui modifie le code lui-même peut tout contourner. Le Chérif d’aujourd’hui est donc un **garde-fou honnête**, pas un coffre-fort. Quand le jeu deviendra **public**, ses fonctions de vérification — pures, déterministes, déjà écrites — tourneront **aussi sur le serveur** : le serveur refera chaque coup, chaque coût, chaque score. C’est là que la lutte contre la triche deviendra réellement fiable.
+**LA VÉRITÉ SUR LA TRICHE.** Aujourd’hui, le jeu tourne **sur ton appareil** : un utilisateur très déterminé qui modifie le code lui-même peut tout contourner. Le Chérif d’aujourd’hui est donc un **garde-fou honnête**, pas un coffre-fort. Quand le jeu deviendra **public**, ses fonctions de vérification — pures, déterministes, déjà écrites — tourneront **aussi sur le serveur** : le serveur refera chaque coup, chaque coût, chaque score. C’est là que la lutte contre la triche devient réellement fiable — et c’est ce que fait le **mode Classé** (épisode 11) : les parties hors classé restent sur ton appareil, les parties classées sont rejouées par le serveur.
+
+## Épisode 11 — « Le tribunal des parties »
+
+**SCÈNE.** *Une salle immense, des écrans partout. Chérif porte une toge minuscule et un marteau. Ada pose sa partie sur le comptoir, comme un cahier de maths à corriger.*
+
+> **Robot Chérif :** Tu dis avoir gagné ? Je ne te crois pas. Je **refais** ta partie.
+> **Ada :** Tout ? Geste par geste ?
+> **Robot Chérif :** Exactement. Même graine, mêmes entrées, même moteur. Si ton score sort pareil, tu as raison. Sinon… *(il lève le marteau)*
+
+**FICHE.** Depuis le menu : **🏆 Classé**. Il faut un serveur du Robot Chérif (adresse à saisir, ou intégrée plus tard par OmniMath).
+- **Identité anonyme** : ni e-mail ni mot de passe, un pseudo seulement.
+- **Graine imposée** : le serveur choisit ta partie. Impossible de « piocher » une partie facile.
+- **Battle classé** : solo, sans indices 💡, armes certifiées seulement. **Clash classé** : contre l’IA, sans expression libre — seules tes armes certifiées (et les fonctions que l’adversaire a déjà jouées) sont permises.
+- **Certification** : le serveur recalcule le coût d’une arme et la signe avec une clé secrète. Le sceau du téléphone, lui, pouvait être imité.
+- **Rejeu** : à la fin, ton téléphone envoie la graine et la liste de tes gestes (pas ton score). Le serveur rejoue tout avec le même moteur et n’enregistre que ce qu’il a lui-même calculé.
+- **Verdicts** : ✅ *vérifiée* (points au classement) · 🕵 *en examen* (comportement de robot : hors classement) · ⛔ *rejetée* (le rejeu ne correspond pas).
+- **Points** : Battle gagné = score + 100 par étoile ; Battle perdu = score ÷ 4. Clash gagné = 200 + PV restants + 40 par niveau (+100 en difficile).
+
+**LOI.** Un calcul déterministe est une preuve : mêmes entrées, mêmes sorties. Le serveur n’a pas besoin de te faire confiance, il vérifie. C’est la même idée qu’en mathématiques : on ne croit pas l’énoncé, on revérifie la démonstration.
+
+### Ce que le serveur voit… et ce qu’il ne voit pas
+
+- Il vérifie : coût des armes, légalité de chaque geste, score final, durée (on ne joue pas plus vite que le temps réel), cadence (plus de 9 lancers par seconde, rythme de métronome, réactions de moins d’un quart de seconde).
+- Il **ne peut pas** distinguer avec certitude un très bon joueur d’un robot qui joue des coups légaux avec un rythme humain. Il signale, il ne condamne pas sur un seul indice : les cas douteux vont en examen.
+- Cinq parties rejetées de suite suspendent le compte 24 heures.
+- Envoyé au serveur : un identifiant anonyme, ton pseudo, tes parties classées. Rien d’autre.
 
 ---
 

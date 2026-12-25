@@ -107,7 +107,7 @@ export function newFighter(id, name, team, role, lv = 0) {
 export const pvF = (f) => hpOf(f);
 const addExtra = (f, kind, amt) => { f.extra = (f.extra ?? 0) + amt; f.extras[kind] = (f.extras[kind] ?? 0) + amt; };
 
-export function newGame({ mode, level, humanRole, seed = 1, allowed = null, noExpr = false, turnSeconds = null }) {
+export function newGame({ mode, level, humanRole, seed = 1, allowed = null, noExpr = false, turnSeconds = null, weaponsOnly = false, armory = null }) {
   const n = mode === 'solo' ? 1 : mode === 'duo' ? 2 : 3;
   const roles = ['analyste', 'algebriste', 'ensembliste'];
   const fighters = [];
@@ -119,7 +119,7 @@ export function newGame({ mode, level, humanRole, seed = 1, allowed = null, noEx
   for (let i = 0; i < n; i++) fighters.push(newFighter(`t1p${i}`, aiNames[3 + i], 1, mode === 'solo' ? 'polyvalent' : roles[i % 3], level));
   const order = [];
   for (let i = 0; i < n; i++) { order.push(`t0p${i}`); order.push(`t1p${i}`); }
-  return { fighters, order, turnIdx: 0, round: 1, level, mode, seed, allowed, noExpr, turnSeconds, done: false, winner: null };
+  return { fighters, order, turnIdx: 0, round: 1, level, mode, seed, allowed, noExpr, turnSeconds, weaponsOnly, armory, done: false, winner: null };
 }
 
 export const byId = (s, id) => s.fighters.find((f) => f.id === id);
@@ -344,6 +344,11 @@ export function applyMove(state, move, opts = {}) {
   let ast = null;
   if (move.kind === 'expr') {
     if (s.noExpr) return illegal('Expression libre désactivée');
+    if (s.weaponsOnly) {      // mode classé : seules les armes certifiées de son camp, ou celles que l'adversaire a déjà jouées (copie), sont permises
+      const src = String(move.src ?? '').trim();
+      const own = (s.armory?.[actor.team] ?? []).includes(src), copied = (s.copied ?? []).some((c) => c.team !== actor.team && c.src === src);
+      if (!own && !copied) return illegal('Arme non certifiée (mode classé)');
+    }
     try { ast = parse(move.src); } catch (e) { return illegal(e.message); }
     if (levelOfAst(ast) > s.level) return illegal('Fonction non débloquée à ce niveau');
     if (size(ast) > 40) return illegal('Expression trop grande');
@@ -353,7 +358,7 @@ export function applyMove(state, move, opts = {}) {
   if (card && card.level > s.level) return illegal('Carte non débloquée');
   if (card && s.allowed && !s.allowed.includes(move.card)) return illegal('Carte non autorisée dans cet exercice');
 
-  const extra = move.kind === 'expr' ? Math.max(0, Math.min(6, Math.round(Number(move.extra) || 0))) : 0; // surcharge de puissance fixée par le Robot Chérif (armes forgées)
+  const extra = move.kind === 'expr' ? (s.weaponsOnly ? surchargeOf(standardPower(String(move.src).trim())) : Math.max(0, Math.min(6, Math.round(Number(move.extra) || 0)))) : 0; // surcharge de puissance fixée par le Robot Chérif (armes forgées)
   const cost = opts.free ? 0 : moveCost(actor, move, ast) + extra;
   if (!opts.free && actor.energy < cost) return illegal('Énergie insuffisante');
   actor.energy -= cost;

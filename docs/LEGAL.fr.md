@@ -1,6 +1,6 @@
 # Mentions légales — Arène Mathématique
 
-*Application OmniMath · version 1.5.5 · en vigueur le 25 décembre 2026*
+*Application OmniMath · version 1.5.6 · en vigueur le 25 décembre 2026*
 
 ## 1. Licence : tous droits réservés
 
@@ -35,7 +35,8 @@ Ces composants restent soumis à leurs propres licences, dont les textes complet
 - **Robot Chérif** : ses vérifications (armes, parties) sont faites localement sur ton appareil.
 - **Enfants** : l’application ne demande aucune information et peut être utilisée par des élèves.
 - **Effacer tes données** : Réglages → « Effacer ma progression », ou désinstalle l’application.
-- **Si un mode en ligne est ajouté** (classement, duels, vérification anti-triche par serveur), cette politique sera mise à jour **avant** sa mise en service et indiquera précisément quelles données sont envoyées.
+- **Mode Classé (facultatif, nécessite un serveur)** : si tu l’utilises, l’application envoie au serveur du Robot Chérif **uniquement** : un identifiant anonyme généré au hasard, ton pseudo, tes armes à certifier, et l’enregistrement de chaque partie classée que tu envoies (graine, suite de gestes, résultat annoncé) afin que le serveur la rejoue. Aucun e-mail, aucune localisation, aucun identifiant publicitaire. Le serveur conserve ces parties et ton pseudo tant que ton compte existe (pour le classement et la lutte contre la triche) ; le classement public n’affiche que le pseudo et les points. Pour supprimer ton compte, utilise « Oublier ce compte » dans l’application, puis demande l’effacement des données par une demande sur la page de contact ci-dessous. L’hébergeur du serveur peut conserver des journaux techniques (adresse IP). Tant que le mode Classé n’est pas utilisé, rien n’est envoyé.
+- **Autres modes en ligne** (duels entre joueurs…) : cette politique sera mise à jour **avant** leur mise en service.
 
 ## 4. Conditions d’utilisation
 

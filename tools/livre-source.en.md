@@ -227,7 +227,33 @@ In **Battle**, nobody copies your forged skills. In **Clash**, the rule is the s
 - **Clash**: energy between 0 and 10, HP never above 200, no abnormally large shape, no illegitimate HP bonus.
 - **Weapons**: the seal is rechecked at every load, and the **cost is recomputed by the engine** at every move: you cannot play a strong weapon at a low price by cheating on the cost.
 
-**THE TRUTH ABOUT CHEATING.** Today, the game runs **on your device**: a very determined user who edits the code can bypass everything. Today’s Chérif is therefore an **honest safeguard**, not a vault. When the game becomes **public**, its verification functions — pure, deterministic, already written — will **also** run on the server: the server will redo every move, every cost, every score. That is where the fight against cheating will become truly reliable.
+**THE TRUTH ABOUT CHEATING.** Today, the game runs **on your device**: a very determined user who edits the code can bypass everything. Today’s Chérif is therefore an **honest safeguard**, not a vault. When the game becomes **public**, its verification functions — pure, deterministic, already written — will **also** run on the server: the server will redo every move, every cost, every score. That is where the fight against cheating becomes truly reliable — and that is what **Ranked mode** does (episode 11): unranked matches stay on your device, ranked matches are replayed by the server.
+
+## Episode 11 — “The court of matches”
+
+**SCENE.** *An immense room, screens everywhere. Chérif wears a tiny robe and holds a gavel. Ada puts her match on the counter like a math notebook to be graded.*
+
+> **Robot Chérif:** You say you won? I do not believe you. I **redo** your match.
+> **Ada:** All of it? Move by move?
+> **Robot Chérif:** Exactly. Same seed, same inputs, same engine. If your score comes out the same, you are right. Otherwise… *(he raises the gavel)*
+
+**SHEET.** From the menu: **🏆 Ranked**. You need a Robot Chérif server (type its address, or OmniMath will build it in later).
+- **Anonymous identity**: no e-mail, no password, just a nickname.
+- **Imposed seed**: the server chooses your match. You cannot “pick” an easy one.
+- **Ranked Battle**: solo, no 💡 hints, certified weapons only. **Ranked Clash**: against the AI, no free expression — only your certified weapons (and functions the opponent already played) are allowed.
+- **Certification**: the server recomputes a weapon’s cost and signs it with a secret key. The phone’s own seal could be imitated.
+- **Replay**: at the end, your phone sends the seed and the list of your moves (not your score). The server replays everything with the same engine and records only what it computed itself.
+- **Verdicts**: ✅ *verified* (points on the ranking) · 🕵 *under review* (robot-like behavior: off the ranking) · ⛔ *rejected* (the replay does not match).
+- **Points**: won Battle = score + 100 per star; lost Battle = score ÷ 4. Won Clash = 200 + remaining HP + 40 per level (+100 on hard).
+
+**LAW.** A deterministic computation is a proof: same inputs, same outputs. The server does not need to trust you, it checks. It is the same idea as in mathematics: you do not believe the statement, you recheck the proof.
+
+### What the server sees… and what it does not
+
+- It checks: weapon costs, legality of every move, final score, duration (you cannot play faster than real time), rhythm (more than 9 casts per second, metronome rhythm, reactions under a quarter of a second).
+- It **cannot** tell with certainty a very good player from a robot playing legal moves at a human rhythm. It flags, it does not convict on a single clue: doubtful cases go to review.
+- Five rejected matches in a row suspend the account for 24 hours.
+- Sent to the server: an anonymous id, your nickname, your ranked matches. Nothing else.
 
 ---
 

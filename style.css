@@ -388,3 +388,4 @@ body.ingame #app{max-width:none;padding:0;margin:0}
 .bk-tw{overflow-x:auto}.bk-t{border-collapse:collapse;font-size:13px}.bk-t th,.bk-t td{border:1px solid #2a3556;padding:4px 8px;text-align:left}
 .bk-pre{background:#0b1226;padding:8px;border-radius:8px;overflow-x:auto;font-size:12px}
 .bk-toc{margin:8px 0}.bk-toc a{display:block;padding:3px 0;color:var(--fg);text-decoration:none}.bk-toc a.lv2{padding-left:16px;opacity:.85;font-size:13px}
+.bk-t tr.me td{background:rgba(255,180,84,.18)}.hub button:disabled{opacity:.5}

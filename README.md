@@ -111,3 +111,10 @@ Jeu de combat tactique fondé sur de vraies lois mathématiques. 100 % hors lign
 - **GitHub** : `.github/workflows/omnimath.yml` — (1) déballe un zip déposé à la racine, (2) publie le site sur GitHub Pages, (3) compile l'APK et le publie dans *Releases*. Signature : secrets `ANDROID_KEYSTORE_B64` et `ANDROID_KEYSTORE_PASS` (sinon APK de test).
 - **Légal** : `LICENSE` (tous droits réservés), `docs/LEGAL.fr.md` / `.en.md` (licence, confidentialité, conditions), `legal.html`, bouton ⚖ dans Réglages.
 - **Livre** : version anglaise (`tools/livre-source.en.md`), PDF FR/EN (`node tools/build-pdf.mjs`, nécessite pandoc + playwright), lecteur bilingue, bouton PDF. Export de fichiers natif via `src/native.js` (Filesystem + Share).
+
+## v1.5.6 — Mode Classé et serveur anti-triche
+- **Moteur Battle rejouable** : pas de temps fixe (60 Hz), identifiants d'ennemis réinitialisés, visée lissée dans le moteur, enregistrement des entrées (`input`, `recStart`, `replay` dans `src/battle/engine.js`).
+- **`src/verify.js`** : `verifyBattle`, `verifyClash` (rejeu + audits + signaux de comportement), partagé par l'app, les tests et le serveur.
+- **`server/`** : serveur Node sans dépendance (voir `server/README.md`) : graines signées, certification des armes (HMAC), rejeu, classement, limites de débit, examen des cas suspects.
+- **Application** : menu 🏆 Classé (`src/screens/ranked.js`, `src/ranked.js`, `src/config.js`), Clash `weaponsOnly` (armes certifiées + copies de l'adversaire).
+- Livre : épisode 11 « Le tribunal des parties » (FR/EN) + PDF mis à jour ; mentions légales : section Classé.

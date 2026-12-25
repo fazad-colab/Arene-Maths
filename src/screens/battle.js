@@ -1,6 +1,7 @@
 // Mode Battle : combat en temps réel contre des nombres. Menu (solo / équipe, classe), briefing des lois, partie, bilan.
 import { CLASSES, classIndex } from '../classes.js';
-import { newBattle, start, step, cast, solve, heroSkills, SKILLS, skillsFor, show as showVal, targetOf, nextTarget, dist, starsOf, massOf, ROLES_B, MAX_ENERGY_B, RANGE, RADAR_R, ARENA_R, ZONES, ZSYM, ZLAW, ZR, maxZoneOf, ctxFor, pierce, PIERCE_COST, countIn, registerCustom } from '../battle/engine.js';
+import { rkState } from '../ranked.js';
+import { newBattle, start, tick, DT, input, recStart, cast, solve, heroSkills, SKILLS, skillsFor, show as showVal, targetOf, nextTarget, dist, starsOf, massOf, ROLES_B, MAX_ENERGY_B, RANGE, RADAR_R, ARENA_R, ZONES, ZSYM, ZLAW, ZR, maxZoneOf, ctxFor, pierce, PIERCE_COST, countIn, registerCustom } from '../battle/engine.js';
 import { t, L, getLang } from '../i18n.js';
 import { $, esc, page, show, stars } from '../util.js';
 import { progress, saveProgress, getProfile, bumpStats, discover, store } from '../store.js';
@@ -45,9 +46,16 @@ function briefing(ci, team, role) {
   $('bt-back').onclick = openBattleMenu;
 }
 
-export function playBattle({ ci, team, role }) {
-  const customs = battleWeapons(ci).map((w) => registerCustom(w));
-  const st = newBattle({ ci, team, role, custom: customs, seed: (Date.now() & 0xfffff) + ci }); start(st);
+// ranked = { seed, done(rec, st) } : partie classée — graine imposée par le serveur, solo, armes certifiées seulement, indices coupés,
+// toutes les entrées sont enregistrées pour que le serveur rejoue la partie.
+export function playBattle({ ci, team, role, ranked = null }) {
+  if (ranked) team = false;
+  const weapons = battleWeapons(ci).filter((w) => !ranked || (w.cert && w.certFor === rkState().id));
+  const customs = weapons.map((w) => registerCustom(w));
+  const st = newBattle({ ci, team, role, custom: customs, seed: ranked ? ranked.seed : (Date.now() & 0xfffff) + ci }); start(st);
+  try { window.__battle = st; } catch { /* hors navigateur */ }   // accès de débogage / tests automatisés
+  if (ranked) { recStart(st); st.rec.custom = weapons.map((w) => ({ id: w.id, name: w.name, steps: w.steps, ci: w.ci, cost: w.cost, cd: w.cd, cert: w.cert })); }
+  let acc = 0;
   const root = $('battle'), cv = $('bt-canvas'), g = cv.getContext('2d');
   let W = 0, H = 0, raf = 0, last = 0, paused = false, running = true, hintId = null, toastUntil = 0, shake = 0, tab = 'alg', lastHz = -1;
   const cam = { x: st.hx, y: st.hy, lx: 0, ly: 0 };
@@ -114,7 +122,6 @@ export function playBattle({ ci, team, role }) {
   root.addEventListener('pointerup', () => { drag = null; });
 
   // ----- commandes : deux sticks (gauche = se déplacer, droite = tourner / viser), clavier, Percée -----
-  let aimT = 0;
   const stick = (el, knob, onVec, gain) => {
     let id = null, c = null;
     const R = () => el.getBoundingClientRect().width * 0.42 / (ui[el === $('bt-joy') ? 'mv' : 'aim'].s || 1);
@@ -125,18 +132,18 @@ export function playBattle({ ci, team, role }) {
     el.onpointerup = end; el.onpointercancel = end;
     return () => id !== null;
   };
-  const moveHeld = stick($('bt-joy'), $('bt-knob'), (x, y) => { st.move.x = x; st.move.y = y; }, () => ui.mv.g);
-  const aimHeld = stick($('bt-aim'), $('bt-aknob'), (x, y, on) => { if (on && (x || y)) { aimT = Math.atan2(y, x); st.aimOn = true; } else st.aimOn = false; }, () => ui.aim.g);
+  const moveHeld = stick($('bt-joy'), $('bt-knob'), (x, y) => { input(st, ['m', x, y]); }, () => ui.mv.g);
+  const aimHeld = stick($('bt-aim'), $('bt-aknob'), (x, y, on) => { if (on && (x || y)) input(st, ['a', Math.atan2(y, x), 1, ui.aim.g || 1]); else input(st, ['a', 0, 0, ui.aim.g || 1]); }, () => ui.aim.g);
   const keyVec = () => { const x = (key.d ? 1 : 0) - (key.q || key.a ? 1 : 0), y = (key.s ? 1 : 0) - (key.z || key.w ? 1 : 0); const l = Math.hypot(x, y) || 1; return [x / l, y / l]; };
   const keyAim = () => { const x = (key.ArrowRight ? 1 : 0) - (key.ArrowLeft ? 1 : 0), y = (key.ArrowDown ? 1 : 0) - (key.ArrowUp ? 1 : 0); return [x, y]; };
   const keyUpdate = () => {
-    if (!moveHeld()) { const [x, y] = keyVec(); st.move.x = x; st.move.y = y; }
-    if (!aimHeld()) { const [x, y] = keyAim(); if (x || y) { aimT = Math.atan2(y, x); st.aimOn = true; } else st.aimOn = false; }
+    if (!moveHeld()) { const [x, y] = keyVec(); input(st, ['m', x, y]); }
+    if (!aimHeld()) { const [x, y] = keyAim(); if (x || y) input(st, ['a', Math.atan2(y, x), 1, ui.aim.g || 1]); else input(st, ['a', 0, 0, ui.aim.g || 1]); }
   };
-  const kd = (e) => { key[e.key] = true; keyUpdate(); const ids = skillIds(); if (/^[1-9]$/.test(e.key) && ids[+e.key - 1]) doCast(ids[+e.key - 1]); if (e.key === 'Escape') togglePause(); if (e.key === ' ') { toggleSets(); e.preventDefault(); } if (e.key === 'Tab') { nextTarget(st); e.preventDefault(); } if (e.key.startsWith('Arrow')) e.preventDefault(); };
+  const kd = (e) => { key[e.key] = true; keyUpdate(); const ids = skillIds(); if (/^[1-9]$/.test(e.key) && ids[+e.key - 1]) doCast(ids[+e.key - 1]); if (e.key === 'Escape') togglePause(); if (e.key === ' ') { toggleSets(); e.preventDefault(); } if (e.key === 'Tab') { input(st, ['n']); e.preventDefault(); } if (e.key.startsWith('Arrow')) e.preventDefault(); };
   const ku = (e) => { key[e.key] = false; keyUpdate(); };
   document.addEventListener('keydown', kd); document.addEventListener('keyup', ku);
-  $('bt-tgt').onclick = () => nextTarget(st);
+  $('bt-tgt').onclick = () => input(st, ['n']);
   // Percée : on choisit l'ensemble où l'on veut aller
   const setsEl = $('bt-sets');
   function drawSets() {
@@ -147,7 +154,7 @@ export function playBattle({ ci, team, role }) {
   setsEl.onpointerdown = (e) => {
     const b = e.target.closest('[data-z]'); if (!b) return; e.preventDefault(); const z = Number(b.dataset.z);
     if (z === st.hz) { setsEl.classList.add('hidden'); return; }
-    const r = pierce(st, z);
+    const r = input(st, ['p', z]);
     if (!r.ok) { sfx('fail'); say(t(st.energy < PIERCE_COST ? 'bt.dashen' : 'bt.dashcd'), 'bad'); return; }
     setsEl.classList.add('hidden'); sfx('star'); buzz(30);
   };
@@ -155,7 +162,7 @@ export function playBattle({ ci, team, role }) {
   function say(txt, kind = '') { toastUntil = performance.now() + 4200; const m = $('bt-msg'); m.textContent = txt; m.className = 'bt-msg show ' + kind; }
   function doCast(id) {
     if (paused || st.over) return;
-    const r = cast(st, id);
+    const r = input(st, ['c', id, null]);
     if (r.cooling) return;
     if (!r.ok) { sfx('fail'); buzz(40); if (r.fail) say(L(r.fail), 'bad'); return; }
     anim.cast = st.t; sfx('click'); hintId = null; discover('b:' + id);
@@ -164,6 +171,7 @@ export function playBattle({ ci, team, role }) {
   function togglePause() { paused = !paused; $('bt-pause').textContent = paused ? '▶' : '⏸'; if (paused) say(t('bt.paused'), ''); else $('bt-msg').className = 'bt-msg'; }
   $('bt-pause').onclick = togglePause;
   $('bt-hint').onclick = () => {
+    if (ranked) { say(t('rk.nohint'), 'bad'); return; }
     const e = targetOf(st); if (!e) { say(t('bt.nohint'), 'hint'); return; }
     const p = solve(e.val, allIds(), ctxFor(st, e), 6, 30000);
     if (p && p.length) { hintId = p[0]; { const r = SKILLS[p[0]].role; if (groups().length > 1 && r !== tab) { tab = r; drawSkills(); } } st.hintUsed = (st.hintUsed ?? 0) + 1; say(t('bt.hinttx', { s: SKILLS[p[0]].tex, n: p.length }), 'hint'); }
@@ -178,7 +186,7 @@ export function playBattle({ ci, team, role }) {
     const r = cv.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
     let best = null, bd = 1e9;
     for (const en of st.enemies) { if ((en.zone ?? st.hz) !== st.hz) continue; const p = proj(en.x, en.y); const d = Math.hypot(px - p.sx, py - (p.sy - 30 * p.k)); if (d < bd) { bd = d; best = en; } }
-    if (best && bd < 70) st.target = best.id;
+    if (best && bd < 70) input(st, ['t', best.id]);
   };
   function resize() { const d = Math.min(2, window.devicePixelRatio || 1); W = root.clientWidth; H = root.clientHeight; cv.width = W * d; cv.height = H * d; cv.style.width = W + 'px'; cv.style.height = H + 'px'; g.setTransform(d, 0, 0, d, 0, 0); }
   resize(); window.addEventListener('resize', resize);
@@ -338,12 +346,12 @@ export function playBattle({ ci, team, role }) {
     raf = requestAnimationFrame(loop);
     const dt = Math.min(0.05, (now - last) / 1000 || 0); last = now;
     if (!paused) {
-      step(st, dt); consume();
+      acc += dt; for (let n = 0; acc >= DT && n < 6 && !st.over; n++) { tick(st); acc -= DT; } if (acc > DT * 6) acc = 0;
+      consume();
       // caméra : suit le héros, avance dans la direction de visée ; lissage exponentiel indépendant de la fréquence d'images
       const k1 = 1 - Math.exp(-dt * 5), k2 = 1 - Math.exp(-dt * 9), amp = st.aimOn ? 1 : 0.55;
       cam.lx += (Math.cos(st.aim) * 14 * amp - cam.lx) * k1; cam.ly += (Math.sin(st.aim) * 9 * amp - cam.ly) * k1;
       cam.x += (st.hx + cam.lx - cam.x) * k2; cam.y += (st.hy + cam.ly - cam.y) * k2;
-      { let da = aimT - st.aim; da = Math.atan2(Math.sin(da), Math.cos(da)); if (st.aimOn) st.aim += da * (1 - Math.exp(-dt * 14 * (ui.aim.g || 1))); else if (Math.hypot(st.move.x, st.move.y) < 0.05) aimT = st.aim; }
       flash.z = Math.max(0, flash.z - dt * 2.5);
       for (const p of parts) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 300 * dt; p.life -= dt * 1.4; }
       for (let i = parts.length - 1; i >= 0; i--) if (parts[i].life <= 0) parts.splice(i, 1);
@@ -357,6 +365,7 @@ export function playBattle({ ci, team, role }) {
   function stop() { running = false; cancelAnimationFrame(raf); document.removeEventListener('keydown', kd); document.removeEventListener('keyup', ku); window.removeEventListener('resize', resize); }
   function quit() { stop(); openBattleMenu(); }
   function finish() {
+    if (ranked) { st.rec.ticks = st.tick; st.rec.claim = { over: st.over, score: st.score, kills: st.kills, base: Math.round(st.base * 100) / 100 }; sfx(st.over === 'win' ? 'win' : 'lose'); setTimeout(() => { stop(); ranked.done(st.rec, st); }, 900); return; }
     const s = starsOf(st), pr = progress(), id = CLASSES[ci].id;
     pr.battle = pr.battle ?? {};
     if (st.over === 'win') pr.battle[id] = { stars: Math.max(s, pr.battle[id]?.stars ?? 0), best: Math.max(st.score, pr.battle[id]?.best ?? 0) };

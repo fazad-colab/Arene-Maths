@@ -1,6 +1,6 @@
 # Legal notices — Mathematical Arena
 
-*OmniMath app · version 1.5.5 · effective December 25, 2026*
+*OmniMath app · version 1.5.6 · effective December 25, 2026*
 
 ## 1. License: all rights reserved
 
@@ -35,7 +35,8 @@ These components remain under their own licenses, whose full texts are available
 - **Robot Chérif**: its checks (weapons, matches) run locally on your device.
 - **Children**: the app asks for no information and can be used by students.
 - **Erase your data**: Settings → “Erase my progress”, or uninstall the app.
-- **If an online mode is added** (ranking, duels, server-side anti-cheat), this policy will be updated **before** it goes live and will state exactly what data is sent.
+- **Ranked mode (optional, needs a server)**: if you use it, the app sends to the Robot Chérif server **only**: a randomly generated anonymous id, your nickname, the weapons you want certified, and the record of each ranked match you submit (seed, sequence of moves, announced result) so the server can replay it. No e-mail, no location, no advertising id. The server keeps these matches and your nickname as long as your account exists (for the ranking and anti-cheat); the public ranking shows only the nickname and points. To delete your account, use “Forget this account” in the app, then request data erasure through the contact page below. The server host may keep technical logs (IP address). As long as Ranked mode is not used, nothing is sent.
+- **Other online modes** (player-versus-player duels…): this policy will be updated **before** they go live.
 
 ## 4. Terms of use
 

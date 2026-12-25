@@ -255,10 +255,11 @@ export const ARENA_R = ZR;
 export const RADAR_R = 90;      // portée du radar
 export const dist = (st, e) => Math.hypot(e.x - st.hx, e.y - st.hy);
 export function newBattle({ ci = 0, team = false, seed = 1, role = 'alg', custom = [] } = {}) {
+  _id = 0;                                  // identifiants d'ennemis repartent de 1 : deux parties identiques donnent exactement les mêmes identifiants
   const rng = makeRng(seed);
   const heroes = team ? ROLES_B.map((r) => ({ role: r.id, cd: {}, ai: r.id !== role, aiT: 0 })) : [{ role: 'all', cd: {}, ai: false, aiT: 0 }];
   const waves = 3 + Math.floor(ci / 3), per = 4 + ci;
-  return { custom, spawned: 0, ci, team, rng, t: 0, base: 100, baseMax: 100, hx: 0, hy: 0, face: 1, aim: 0, aimOn: false, vx: 0, vy: 0, pCd: 0, inv: 0, hz: startZoneOf(ci), move: { x: 0, y: 0 }, walked: 0, energy: 6, C: 0, hero: team ? heroes.findIndex((h) => !h.ai) : 0, heroes,
+  return { custom, seed, spawned: 0, tick: 0, ci, team, rng, t: 0, base: 100, baseMax: 100, hx: 0, hy: 0, face: 1, aim: 0, aimOn: false, vx: 0, vy: 0, pCd: 0, inv: 0, hz: startZoneOf(ci), move: { x: 0, y: 0 }, aimT: 0, aimGain: 1, walked: 0, energy: 6, C: 0, hero: team ? heroes.findIndex((h) => !h.ai) : 0, heroes,
     enemies: [], queue: [], wave: 0, waves, per, kills: 0, score: 0, combo: 0, comboT: 0, chain: [], chainT: 0, target: null,
     log: [], events: [], over: null, spawnT: 1.5, bossDone: false };
 }
@@ -397,6 +398,7 @@ export function step(st, dt) {
     const r = Math.hypot(st.hx, st.hy); if (r > ZR - 1.5) { st.hx *= (ZR - 1.5) / r; st.hy *= (ZR - 1.5) / r; }
   }
   if (ml > 0.05 && !st.aimOn) st.aim = Math.atan2(mv.y, mv.x);
+  if (st.aimOn) { let da = st.aimT - st.aim; da = Math.atan2(Math.sin(da), Math.cos(da)); st.aim += da * (1 - Math.exp(-dt * 14 * (st.aimGain || 1))); } else st.aimT = st.aim;
   st.face = Math.cos(st.aim) >= 0 ? 1 : -1;
   // les ennemis foncent sur le héros (dans leur ensemble : ils ne franchissent pas non plus les membranes)
   for (const e of [...st.enemies]) {
@@ -444,3 +446,57 @@ export function pierce(st, z) {
   return { ok: true };
 }
 export const countIn = (st, z) => st.enemies.filter((e) => (e.zone ?? st.hz) === z).length;
+
+// ---------- Rejeu : pas de temps fixe + enregistrement des entrées -------------------------------------
+// Une partie est entièrement déterminée par (classe, graine, armes forgées) et la liste des entrées du joueur datées en « ticks ».
+// Le serveur (et les tests) rejouent exactement ces entrées avec ce même moteur et retrouvent le même score.
+export const DT = 1 / 60;                      // pas de simulation fixe (60 par seconde)
+export const MAX_TICKS = 60 * 60 * 12;          // 12 minutes de jeu au plus
+const q = (x, k) => Math.round(x * k) / k;
+export function recStart(st) {
+  st.rec = { v: 1, kind: 'battle', ci: st.ci, seed: st.seed, role: st.heroes[st.hero].role, custom: [], ev: [] };
+  return st.rec;
+}
+// Entrées : ['m',x,y] déplacement · ['a',angle,on,gain] visée · ['c',id,cibleId|null] compétence · ['p',z] percée · ['t',id] cible · ['n'] cible suivante
+export function input(st, ev) {
+  const e = [...ev];
+  if (e[0] === 'm') { e[1] = q(Math.max(-1, Math.min(1, e[1])), 100); e[2] = q(Math.max(-1, Math.min(1, e[2])), 100); }
+  else if (e[0] === 'a') { e[1] = q(e[1], 100); e[2] = e[2] ? 1 : 0; e[3] = q(Math.max(0.3, Math.min(3, e[3] || 1)), 10); }
+  if (st.rec) {
+    const L = st.rec.ev;
+    if (e[0] === 'm' || e[0] === 'a') {
+      for (let i = L.length - 1; i >= 0; i--) if (L[i][1] === e[0]) {
+        if (L[i].slice(2).join() === e.slice(1).join()) return applyInput(st, e);   // valeur inchangée : rien à enregistrer
+        if (L[i][0] === st.tick) L.splice(i, 1);                                    // dans le même tick, seule la dernière valeur compte
+        break;
+      }
+    }
+    L.push([st.tick, ...e]);
+  }
+  return applyInput(st, e);
+}
+export function applyInput(st, e) {
+  switch (e[0]) {
+    case 'm': st.move.x = e[1]; st.move.y = e[2]; return null;
+    case 'a': st.aimT = e[1]; st.aimOn = !!e[2]; st.aimGain = e[3]; return null;
+    case 'c': return cast(st, e[1], st.hero, e[2] ?? null);
+    case 'p': return pierce(st, e[1]);
+    case 't': st.target = e[1]; return null;
+    case 'n': return nextTarget(st);
+    default: return null;
+  }
+}
+export function tick(st) { step(st, DT); st.tick++; }
+
+// Rejoue un enregistrement : renvoie l'état final. `reg(w)` enregistre les armes forgées (déjà recalculées par l'appelant).
+export function replay(rec, { custom = [] } = {}) {
+  const st = newBattle({ ci: rec.ci, seed: rec.seed, role: rec.role === 'all' ? 'alg' : rec.role, custom: custom.map((w) => w.id) });
+  start(st);
+  const ev = rec.ev, ticks = Math.min(rec.ticks ?? MAX_TICKS, MAX_TICKS);
+  let k = 0;
+  while (!st.over && st.tick < ticks) {
+    while (k < ev.length && ev[k][0] <= st.tick) { applyInput(st, ev[k].slice(1)); k++; }
+    tick(st);
+  }
+  return st;
+}
