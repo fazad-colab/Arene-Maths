@@ -1,0 +1,8 @@
+{
+  "appId": "com.omnimath.arene",
+  "appName": "Arène Maths",
+  "webDir": "www",
+  "backgroundColor": "#0f1420",
+  "server": { "androidScheme": "https" },
+  "android": { "allowMixedContent": false }
+}

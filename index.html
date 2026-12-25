@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="screen-orientation" content="landscape">
+  <meta name="x5-orientation" content="landscape">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f1420">
+  <title>Arène Mathématique — OmniMath</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <!-- KaTeX local : placez katex.min.css, katex.min.js et le dossier fonts/ dans vendor/katex/ -->
+  <link rel="stylesheet" href="vendor/katex/katex.min.css">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="vendor/katex/katex.min.js"></script>
+  <script>
+    // Garde-fou : si le jeu ne démarre pas (fichiers en cache incohérents), on vide le cache hors ligne et on recharge une fois.
+    try { screen.orientation && screen.orientation.lock && screen.orientation.lock('landscape').catch(function () {}); } catch (e) {}
+    window.__omniHeal = async function () {
+      try { const rs = await navigator.serviceWorker.getRegistrations(); for (const r of rs) await r.unregister(); } catch (e) {}
+      try { const ks = await caches.keys(); for (const k of ks) await caches.delete(k); } catch (e) {}
+      location.reload();
+    };
+    setTimeout(function () {
+      if (window.__omniOK) return;
+      var done = false; try { done = sessionStorage.getItem('omni.healed') === '1'; sessionStorage.setItem('omni.healed', '1'); } catch (e) {}
+      if (!done) return window.__omniHeal();
+      var d = document.createElement('div');
+      d.style.cssText = 'position:fixed;left:8px;right:8px;top:8px;z-index:99;background:#7f1d1d;color:#fff;padding:12px;border-radius:12px;font:14px system-ui';
+      d.innerHTML = 'Le jeu n’a pas démarré. <button onclick="__omniHeal()">vider le cache et recharger</button><pre id="diag" style="white-space:pre-wrap;font-size:11px;margin:6px 0 0">diagnostic…</pre>';
+      document.body.appendChild(d);
+      // Diagnostic : état et durée de chaque fichier du jeu
+      var files = ['src/main.js','src/classes.js','src/engine/puzzles.js','src/engine/puzzles2.js','src/engine/trials.js','src/screens/puzzles.js','src/screens/trials.js','src/lang/fr.js','src/lang/en.js','src/lang/shi.js','sw.js','manifest.webmanifest'];
+      files.forEach(function (f) {
+        var t0 = Date.now(), ctl = new AbortController(), to = setTimeout(function () { ctl.abort(); }, 6000);
+        fetch(f + '?d=' + t0, { signal: ctl.signal, cache: 'no-store' }).then(function (r) { clearTimeout(to); document.getElementById('diag').textContent += f + ' : ' + r.status + ' (' + (Date.now() - t0) + ' ms)\n'; }).catch(function () { document.getElementById('diag').textContent += f + ' : BLOQUÉ / ABSENT\n'; });
+      });
+    }, 2500);
+  </script>
+</head>
+<body>
+  <main id="app">
+
+    <!-- ===== MENU ===== -->
+    <section id="menu" class="screen">
+      <header class="brand">
+        <div class="logo">∑∫</div>
+        <h1 data-i18n="app.title">Arène Mathématique</h1>
+        <p class="sub" data-i18n="app.sub"></p>
+        <div id="m-rank"></div>
+      </header>
+      <div class="hub">
+        <button id="m-tuto" class="primary" data-i18n="m.tuto"></button>
+        <button id="m-camp" data-i18n="m.camp"></button>
+        <button id="m-free" data-i18n="m.free"></button>
+        <button id="m-battle" class="primary" data-i18n="m.battle"></button>
+        <button id="m-forge" data-i18n="m.forge"></button>
+        <button id="m-puz" data-i18n="m.puz"></button>
+        <button id="m-daily" data-i18n="m.daily"></button>
+        <button id="m-counter" data-i18n="m.counter"></button>
+        <button id="m-hist" class="ghost" data-i18n="m.hist"></button>
+        <button id="m-book" class="ghost" data-i18n="m.book"></button>
+        <button id="m-codex" class="ghost" data-i18n="m.codex"></button>
+        <button id="m-sheet" class="ghost" data-i18n="m.sheet"></button>
+        <button id="m-prof" data-i18n="m.prof"></button>
+        <button id="m-set" class="ghost" data-i18n="m.set"></button>
+        <button id="m-help" class="ghost" data-i18n="m.help"></button>
+      </div>
+      <p class="fine" data-i18n="app.offline"></p>
+    </section>
+
+    <!-- ===== PARTIE LIBRE : réglages ===== -->
+    <section id="setup" class="screen hidden">
+      <div class="topbar"><button id="setup-back" class="ghost small">←</button><h2 data-i18n="m.free"></h2></div>
+      <div id="teacher-badge" class="goal hidden"></div>
+      <label class="field"><span data-i18n="setup.mode"></span>
+        <select id="cfg-mode">
+          <option value="solo" data-i18n="mode.solo"></option>
+          <option value="duo" data-i18n="mode.duo"></option>
+          <option value="team" data-i18n="mode.team"></option>
+        </select>
+      </label>
+      <label class="field"><span data-i18n="setup.level"></span>
+        <select id="cfg-level">
+          <option value="0" data-i18n="lvl.0"></option><option value="1" data-i18n="lvl.1"></option>
+          <option value="2" data-i18n="lvl.2"></option><option value="3" data-i18n="lvl.3"></option>
+        </select>
+      </label>
+      <label class="field" id="role-field"><span data-i18n="setup.role"></span>
+        <select id="cfg-role">
+          <option value="analyste" data-i18n="role.analyste"></option>
+          <option value="algebriste" data-i18n="role.algebriste"></option>
+          <option value="ensembliste" data-i18n="role.ensembliste"></option>
+        </select>
+      </label>
+      <label class="field"><span data-i18n="setup.diff"></span>
+        <select id="cfg-diff">
+          <option value="facile" data-i18n="diff.facile"></option>
+          <option value="normal" data-i18n="diff.normal"></option>
+          <option value="difficile" data-i18n="diff.difficile"></option>
+        </select>
+      </label>
+      <button id="btn-start" class="primary" data-i18n="setup.start"></button>
+    </section>
+
+    <!-- ===== JEU (paysage plein écran, HUD à blocs flottants) ===== -->
+    <section id="battle" class="screen hidden"><canvas id="bt-canvas"></canvas></section>
+
+    <section id="game" class="screen hidden">
+      <div class="arena-wrap"><canvas id="arena"></canvas></div>
+
+      <div class="hudb" id="hb-top">
+        <div class="topbar">
+          <button id="btn-quit" class="ghost small">☰</button>
+          <div id="round">Tour 1</div>
+          <div id="timer-wrap"><div id="timer-bar"></div><span id="timer-txt"></span></div>
+          <button id="btn-chat" class="small" title="Chat">💬</button>
+          <button id="btn-emote" class="small" title="Emotes">💃</button>
+          <button id="btn-explain" class="small" data-i18n="game.explain"></button>
+        </div>
+      </div>
+      <div class="hudb" id="hb-me"></div>
+      <div class="hudb" id="hb-foe"></div>
+      <div class="hudb" id="hb-teams"><div id="foes" class="team"></div><div id="allies" class="team"></div></div>
+      <div class="hudb" id="hb-impact"><div id="moves" class="moves"></div><div id="impact" class="impact"></div></div>
+      <div class="hudb" id="hb-pos"><div id="posbar" class="posbar"><span data-i18n="game.pos"></span><input type="range" id="pos" min="-98" max="98" step="1"><b id="pos-v"></b></div></div>
+      <div class="hudb" id="hb-hand">
+        <div id="watch" class="goal hidden"></div>
+        <div id="panel" class="panel">
+          <div class="rowm"><div id="turn-msg" class="turn-msg"></div><div id="tgt" class="tgt"></div><button id="hand-fold" class="small ghost" title="Replier">⌄</button></div>
+          <div id="coach" class="coach hidden"></div><div id="preview" class="prev"></div>
+          <div id="hand" class="hand"></div>
+          <div id="card-detail" class="card-detail hidden"></div>
+          <div class="row ctl">
+            <div id="expr-box" class="expr-box"><input id="expr-in" type="text" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false" data-i18n-ph="game.expr"><div id="expr-prev" class="expr-prev"></div><div id="forge-chips" class="forge-chips"></div></div>
+            <button id="btn-play" class="primary" disabled>Jouer</button>
+            <button id="btn-id" class="ghost" data-i18n="game.pass"></button>
+          </div>
+        </div>
+      </div>
+
+      <div id="emo" class="emo hidden"></div>
+      <div id="chatfeed" class="chatfeed"></div>
+      <div id="gmenu" class="explain hidden"><div class="ex-card"><div class="ex-hd"><h3 data-i18n="gm.title"></h3><button id="gm-resume" class="primary" data-i18n="game.resume"></button></div><div id="gm-body" class="gm-body"></div><button id="gm-quit" class="ghost" data-i18n="gm.quit"></button></div></div>
+      <div id="qchat" class="explain hidden"><div class="ex-card"><div class="ex-hd"><h3 data-i18n="chat.title"></h3><button id="qc-close" class="ghost" data-i18n="chat.close"></button></div><div id="qc-emotes" class="emotes"></div><div id="qc-tabs" class="seg qc-tabs"></div><div id="qc-list" class="qc-list"></div></div></div>
+      <div id="react" class="react hidden"><b data-i18n="game.react"></b><div class="rbar"><i id="react-bar"></i></div><span id="react-txt"></span></div>
+
+      <div id="explain" class="explain hidden">
+        <div class="ex-card">
+          <div class="ex-hd"><h3 data-i18n="game.paused"></h3><button id="btn-resume" class="primary" data-i18n="game.resume"></button></div>
+          <div id="ex-impact" class="impact"></div>
+          <div id="log"></div>
+          <button id="btn-resume2" class="primary" data-i18n="game.resume"></button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== FIN ===== -->
+    <section id="end" class="screen hidden">
+      <h2 id="end-title"></h2>
+      <p id="end-sub"></p>
+      <p id="end-stars" class="big"></p>
+      <div id="end-stats" class="pchips"></div>
+      <button id="btn-next" class="primary hidden" data-i18n="end.next"></button>
+      <button id="btn-again" class="primary" data-i18n="end.again"></button>
+      <button id="btn-replay" class="ghost" data-i18n="end.replay"></button>
+      <button id="btn-menu" class="ghost" data-i18n="end.menu"></button>
+    </section>
+
+    <!-- ===== PAGE GÉNÉRIQUE (campagne, puzzles, contre-exemple, replay, réglages…) ===== -->
+    <section id="page" class="screen hidden">
+      <div class="topbar"><button id="page-back" class="ghost small">←</button><h2 id="page-title"></h2></div>
+      <div id="page-body"></div>
+    </section>
+  </main>
+
+  <div id="rotate"><div class="rot-ico">⟳</div><p data-i18n="rotate.msg"></p><button id="rot-go" class="ghost" data-i18n="rotate.go"></button></div>
+  <dialog id="dlg"><div id="dlg-body"></div><button id="dlg-close" class="primary" data-i18n="common.close"></button></dialog>
+  <script>
+  // Filet de sécurité : si un fichier manque ou est ancien, on l'affiche au lieu d'une page vide
+  (function(){var box=function(m){var d=document.getElementById('boot-err')||document.body.appendChild(document.createElement('pre'));d.id='boot-err';d.style.cssText='position:fixed;z-index:99;pointer-events:none;left:8px;right:8px;bottom:8px;max-height:45vh;overflow:auto;background:#3b0d0d;color:#fecaca;padding:8px;font-size:12px;white-space:pre-wrap;border-radius:8px';d.textContent+=m+'\n';};
+  window.addEventListener('error',function(e){var t=e.target;if(t&&t!==window){var u=t.src||t.href||'';if(t.tagName!=='SCRIPT'||u.indexOf('vendor/')>=0)return;box('Fichier manquant : '+u);return;}box('Erreur : '+(e.message||'script'));},true);
+  window.addEventListener('unhandledrejection',function(e){box('Erreur : '+(e.reason&&e.reason.message||e.reason));});})();
+</script>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>
