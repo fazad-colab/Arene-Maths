@@ -40,3 +40,28 @@ Format de l'enregistrement · graine et paramètres = ceux du jeton · coût de 
 
 ## Tests
 `node --test tests/verify.test.mjs tests/server.test.mjs`
+
+---
+
+# Version Python pour PythonAnywhere (gratuit)
+
+Le compte gratuit n'exécute que des applications **WSGI Python**. `server/wsgi.py` fait donc HTTP, base SQLite, jetons et limites en Python ; le **rejeu** des parties reste fait par le moteur du jeu (Node, via `server/verify-cli.mjs`). Même API, mêmes règles que la version Node.
+
+## Installation (depuis le téléphone, sur pythonanywhere.com)
+1. **Fichiers** : onglet *Files* → crée `~/arene` puis envoie dedans le contenu du zip : dossiers `src/` et `server/` (le reste est inutile pour le serveur).
+2. **Node 22** (une seule fois, console Bash) :
+   ```
+   curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash
+   source ~/.bashrc && nvm install 22 && node -v
+   ```
+3. **Application web** : onglet *Web* → *Add a new web app* → *Manual configuration* → Python 3.10 ou plus récent.
+4. **Secrets** : ils sont lus dans le fichier `~/mysite/.env` (voir `GUIDE-DEPLOIEMENT.md`) ; plus rien à écrire dans le fichier WSGI.
+5. Bouton vert **Reload**. Teste : `https://TON_NOM.pythonanywhere.com/api/health` doit répondre `{"ok":true,...}`.
+6. Dans le jeu : 🏆 Classé → adresse du serveur = `https://TON_NOM.pythonanywhere.com`.
+
+## À savoir (compte gratuit)
+- Sur l'onglet *Web*, clique **« Courir jusqu'à un mois à compter d'aujourd'hui »** au moins une fois par mois, sinon l'application s'éteint.
+- Les ressources de calcul sont limitées par jour : suffisant pour démarrer, pas pour des milliers de joueurs.
+- Si `node` est introuvable depuis l'application web, ajoute dans le fichier WSGI : `os.environ['NODE_BIN'] = '/home/TON_NOM/.nvm/versions/node/v22.24.0/bin/node'` (adapte la version affichée par `node -v`).
+- Ne mets **jamais** `SECRET` ni `ADMIN_KEY` dans GitHub.
+- Test local : `python3 server/run_local.py` ; tests : `node --test tests/wsgi.test.mjs`.

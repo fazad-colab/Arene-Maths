@@ -1,6 +1,6 @@
 # Mentions légales — Arène Mathématique
 
-*Application OmniMath · version 1.5.6 · en vigueur le 25 décembre 2026*
+*Application OmniMath · version 1.6.2 · en vigueur le 25 décembre 2026*
 
 ## 1. Licence : tous droits réservés
 

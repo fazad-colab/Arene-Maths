@@ -4,7 +4,7 @@ import { rkState } from '../ranked.js';
 import { newBattle, start, tick, DT, input, recStart, cast, solve, heroSkills, SKILLS, skillsFor, show as showVal, targetOf, nextTarget, dist, starsOf, massOf, ROLES_B, MAX_ENERGY_B, RANGE, RADAR_R, ARENA_R, ZONES, ZSYM, ZLAW, ZR, maxZoneOf, ctxFor, pierce, PIERCE_COST, countIn, registerCustom } from '../battle/engine.js';
 import { t, L, getLang } from '../i18n.js';
 import { $, esc, page, show, stars } from '../util.js';
-import { progress, saveProgress, getProfile, bumpStats, discover, store } from '../store.js';
+import { progress, saveProgress, getProfile, bumpStats, discover, getCodex, store } from '../store.js';
 import { poseOf, drawRig, DANCES } from '../rig.js';
 import { sfx, buzz } from '../fx.js';
 import { battleWeapons } from './forge.js';
@@ -164,7 +164,8 @@ export function playBattle({ ci, team, role, ranked = null }) {
     if (paused || st.over) return;
     const r = input(st, ['c', id, null]);
     if (r.cooling) return;
-    if (!r.ok) { sfx('fail'); buzz(40); if (r.fail) say(L(r.fail), 'bad'); return; }
+    if (!r.ok) { sfx('fail'); buzz(40); if (r.fail) { say(L(r.fail), 'bad'); const ls = (st.lessons = st.lessons ?? { fails: {}, laws: [] }); const f = (ls.fails[id] = ls.fails[id] ?? { n: 0, why: L(r.fail) }); f.n++; } return; }
+    { const ls = (st.lessons = st.lessons ?? { fails: {}, laws: [] }); if (!getCodex().has('b:' + id) && !ls.laws.includes(id)) ls.laws.push(id); }
     anim.cast = st.t; sfx('click'); hintId = null; discover('b:' + id);
     if (!r.killed?.length) say(L(SKILLS[id].law), '');
   }

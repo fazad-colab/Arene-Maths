@@ -8,7 +8,7 @@ import { clashWeapons, battleWeapons, forgeStore } from './forge.js';
 import { playBattle } from './battle.js';
 import * as RK from '../ranked.js';
 
-const errMsg = (e) => ({ NO_SERVER: t('rk.err.nosrv'), OFFLINE: t('rk.err.offline'), TIMEOUT: t('rk.err.timeout') }[e.message] ?? e.message);
+const errMsg = (e) => ({ INSECURE: t('rk.badurl'), NO_SERVER: t('rk.err.nosrv'), OFFLINE: t('rk.err.offline'), TIMEOUT: t('rk.err.timeout') }[e.message] ?? e.message);
 const certOf = (w) => !!w.cert && w.certFor === RK.rkState().id;
 export const certifiedBattle = (ci) => battleWeapons(ci).filter(certOf);
 export const certifiedClash = (level) => clashWeapons().filter(certOf);
@@ -38,7 +38,7 @@ function setup() {
     <details class="bk-toc"><summary>${esc(t('rk.rules.t'))}</summary><div class="bk">${rulesHTML()}</div></details>`, 'menu');
   $('rk-go').onclick = async () => {
     const u = $('rk-url').value.trim();
-    if (!/^https?:\/\//i.test(u)) { $('rk-msg').textContent = t('rk.badurl'); return; }
+    if (!RK.isSecureUrl(u)) { $('rk-msg').textContent = t('rk.badurl'); return; }
     RK.setServer(u); $('rk-msg').textContent = t('rk.connecting');
     try { await RK.health(); home(); } catch (e) { $('rk-msg').textContent = errMsg(e); }
   };
@@ -89,7 +89,7 @@ function pickBattle() {
     try {
       b.disabled = true;
       const s = await RK.issueSeed('battle', { ci });
-      playBattle({ ci, team: false, role: 'alg', ranked: { seed: s.seed, done: (rec) => send(s.token, rec, 'battle') } });
+      playBattle({ ci, team: false, role: 'alg', ranked: { seed: s.seed, done: (rec, st) => send(s.token, rec, 'battle', st) } });
     } catch (er) { b.disabled = false; alertBox(errMsg(er)); }
   };
 }
@@ -117,7 +117,7 @@ function pickClash() {
 const alertBox = (m) => { const d = document.createElement('div'); d.className = 'goal'; d.textContent = '⚠ ' + m; const b = $('page-body'); b.prepend(d); setTimeout(() => d.remove(), 6000); };
 
 // ---------- envoi et verdict ----------
-async function send(token, rec, mode) {
+async function send(token, rec, mode, st = null) {
   const body = page(t('rk.verdict'), `<div class="sh-hello"><span class="sh-bot big">🤖</span><p class="fine left">${esc(t('rk.sending'))}</p></div>`, 'menu');
   try {
     const r = await RK.submit(token, rec);
@@ -125,12 +125,24 @@ async function send(token, rec, mode) {
     if (r.verdict === 'accepted') h = `<div class="result win"><h3>✅ ${esc(t('rk.accepted'))}</h3><p class="big">+${r.points} ${esc(t('rk.pts'))}</p><p class="fine">${esc(t('rk.accepted.tx'))}</p></div>`;
     else if (r.verdict === 'review') h = `<div class="result"><h3>🕵 ${esc(t('rk.review'))}</h3><p class="fine">${esc(t('rk.review.tx'))}</p></div>`;
     else h = `<div class="result lose"><h3>⛔ ${esc(t('rk.rejected'))}</h3><p class="fine">${esc(t('rk.rejected.tx'))}</p><ul>${(r.reasons ?? []).map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>`;
-    body.innerHTML = h + `<div class="row"><button id="rk-lb2" class="primary">${esc(t('rk.lb'))}</button><button id="rk-back" class="ghost">${esc(t('puz.back'))}</button></div>`;
+    body.innerHTML = h + lessonsHTML(st) + `<div class="row"><button id="rk-lb2" class="primary">${esc(t('rk.lb'))}</button><button id="rk-back" class="ghost">${esc(t('puz.back'))}</button></div>`;
     $('rk-lb2').onclick = () => board(mode); back();
   } catch (e) {
     body.innerHTML = `<p class="goal">⚠ ${esc(errMsg(e))}</p><p class="fine">${esc(t('rk.sendfail'))}</p><div class="row"><button id="rk-again" class="primary">${esc(t('rk.retry'))}</button><button id="rk-back" class="ghost">${esc(t('puz.back'))}</button></div>`;
-    $('rk-again').onclick = () => send(token, rec, mode); back();
+    $('rk-again').onclick = () => send(token, rec, mode, st); back();
   }
+}
+
+// Bilan pédagogique : ce que la partie t'a appris (lois nouvelles, erreurs et la loi violée)
+function lessonsHTML(st) {
+  const ls = st?.lessons; if (!ls) return '';
+  const fails = Object.entries(ls.fails).sort((a, b) => b[1].n - a[1].n).slice(0, 4);
+  const laws = ls.laws.slice(0, 5);
+  if (!fails.length && !laws.length) return '';
+  return `<div class="goal"><b>📘 ${esc(t('rk.lessons'))}</b>`
+    + (laws.length ? `<p class="fine left">✨ ${esc(t('rk.newlaws'))}</p><ul>${laws.map((id) => `<li><b class="sk-tex">${esc(SKILLS[id].tex)}</b> ${esc(L(SKILLS[id].law))}</li>`).join('')}</ul>` : '')
+    + (fails.length ? `<p class="fine left">⚠ ${esc(t('rk.mistakes'))}</p><ul>${fails.map(([id, f]) => `<li><b class="sk-tex">${esc(SKILLS[id].tex)}</b> ×${f.n} — ${esc(f.why)}</li>`).join('')}</ul>` : '')
+    + '</div>';
 }
 
 // ---------- classements ----------

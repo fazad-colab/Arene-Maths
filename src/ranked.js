@@ -7,12 +7,15 @@ const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) ?? {}; }
 const save = (o) => { try { localStorage.setItem(KEY, JSON.stringify(o)); } catch { /* stockage indisponible */ } };
 
 export const rkState = () => { const s = load(); return { url: RANKED_URL || s.url || '', id: s.id ?? null, key: s.key ?? null, name: s.name ?? null, fixed: !!RANKED_URL }; };
+// Seules les adresses https:// sont acceptées (http:// uniquement pour des essais sur la machine locale)
+export const isSecureUrl = (u) => /^https:\/\/[^\s/]+/i.test(u) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(u);
 export const setServer = (url) => { const s = load(); const u = String(url || '').trim().replace(/\/+$/, ''); if (u !== (s.url ?? '')) { save({ url: u }); } else save({ ...s, url: u }); };
 export const forget = () => { const s = load(); save({ url: s.url }); };
 
 async function call(method, path, { body, auth = true, timeout = 15000 } = {}) {
   const st = rkState();
   if (!st.url) throw new Error('NO_SERVER');
+  if (!isSecureUrl(st.url)) throw new Error('INSECURE');
   const h = { 'content-type': 'application/json' };
   if (auth && st.id) { h['x-player'] = st.id; h['x-key'] = st.key; }
   const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), timeout);

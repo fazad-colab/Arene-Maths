@@ -1,3 +1,3 @@
-// Adresse du serveur du Robot Chérif (mode Classé). Vide = pas de serveur public : le joueur peut saisir l'adresse de son propre serveur.
-// Quand le serveur d'OmniMath sera en ligne, il suffit d'écrire son adresse ici (ex. 'https://cherif.omnimath.dev').
-export const RANKED_URL = '';
+// Adresse du serveur du Robot Chérif (mode Classé) : toujours en https://.
+// Vide = le joueur saisit lui-même l'adresse d'un serveur. Serveur d'OmniMath : PythonAnywhere (compte AreneMaths).
+export const RANKED_URL = 'https://arenemaths.pythonanywhere.com';

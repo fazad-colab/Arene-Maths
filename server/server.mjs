@@ -16,7 +16,7 @@ import { inspectChain, inspectExpr } from '../src/sheriff.js';
 import { DT } from '../src/battle/engine.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-export const VERSION = '1.5.6';
+export const VERSION = '1.6.2';
 
 export function createServer(opts = {}) {
   const DATA = opts.dataDir ?? process.env.DATA_DIR ?? path.join(HERE, 'data');
@@ -81,7 +81,7 @@ export function createServer(opts = {}) {
 
   const send = (res, code, obj, origin) => {
     const body = JSON.stringify(obj);
-    res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'access-control-allow-origin': origin, 'access-control-allow-headers': 'content-type, x-player, x-key, x-admin', 'access-control-allow-methods': 'GET, POST, OPTIONS', 'x-content-type-options': 'nosniff' });
+    res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'access-control-allow-origin': origin, 'access-control-allow-headers': 'content-type, x-player, x-key, x-admin', 'access-control-allow-methods': 'GET, POST, OPTIONS', 'x-content-type-options': 'nosniff', 'strict-transport-security': 'max-age=31536000', 'referrer-policy': 'no-referrer' });
     res.end(body);
   };
   const readBody = (req, max = 400_000) => new Promise((resolve, reject) => {

@@ -1,6 +1,6 @@
 # Legal notices — Mathematical Arena
 
-*OmniMath app · version 1.5.6 · effective December 25, 2026*
+*OmniMath app · version 1.6.2 · effective December 25, 2026*
 
 ## 1. License: all rights reserved
 

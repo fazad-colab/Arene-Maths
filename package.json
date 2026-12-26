@@ -1,6 +1,6 @@
 {
   "name": "omnimath-arene",
-  "version": "1.5.6",
+  "version": "1.6.2",
   "private": true,
   "type": "module",
   "description": "Arène Mathématique — OmniMath. Jeu tactique où chaque coup obéit à une loi mathématique.",
@@ -9,7 +9,8 @@
     "serve": "python3 -m http.server 8080",
     "livre": "node tools/build-livre.mjs",
     "www": "node tools/make-www.mjs",
-    "server": "node server/server.mjs"
+    "server": "node server/server.mjs",
+    "server:py": "python3 server/run_local.py"
   },
   "dependencies": {
     "@capacitor/android": "^6.2.0",

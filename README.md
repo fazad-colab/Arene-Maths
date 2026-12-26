@@ -118,3 +118,8 @@ Jeu de combat tactique fondé sur de vraies lois mathématiques. 100 % hors lign
 - **`server/`** : serveur Node sans dépendance (voir `server/README.md`) : graines signées, certification des armes (HMAC), rejeu, classement, limites de débit, examen des cas suspects.
 - **Application** : menu 🏆 Classé (`src/screens/ranked.js`, `src/ranked.js`, `src/config.js`), Clash `weaponsOnly` (armes certifiées + copies de l'adversaire).
 - Livre : épisode 11 « Le tribunal des parties » (FR/EN) + PDF mis à jour ; mentions légales : section Classé.
+
+## v1.6.0 — Sécurité des requêtes et pack de déploiement
+- Le client du Classé n'accepte **que des adresses `https://`** (http:// seulement pour `localhost`, pour les essais).
+- Le serveur envoie `Strict-Transport-Security`, `Referrer-Policy`, `Content-Security-Policy`, `X-Content-Type-Options` ; `REQUIRE_HTTPS=1` refuse toute requête qui n'est pas arrivée en HTTPS ; CORS limité à `https://fazad-colab.github.io` et `https://localhost` (l'application Android).
+- Pack `Arene-v1.6.0-PACK.zip` : 1-GITHUB, 2-PYTHONANYWHERE, 3-DOCS + `LISEZMOI-DEPLOIEMENT.md`.
