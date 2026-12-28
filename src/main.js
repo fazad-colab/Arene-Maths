@@ -28,6 +28,8 @@ import { openBook } from './screens/book.js';
 import { auditGame } from './sheriff.js';
 import { openPuzzleList, openTuto, openDaily, rankBanner } from './screens/puzzles.js';
 import { openCounter } from './screens/counter.js';
+import { gate, openAccount } from './screens/auth.js';
+import { loggedIn } from './ranked.js';
 import { openReplay, openHistory } from './screens/replay.js';
 import { openSettings, openSheet, openCodex, openHelp } from './screens/settings.js';
 
@@ -209,6 +211,7 @@ function initMenu() {
   $('m-sheet').onclick = openSheet;
   $('m-set').onclick = openSettings;
   $('m-prof').onclick = openProfile;
+  $('m-acc').onclick = openAccount;
   $('m-help').onclick = openHelp;
   $('setup-back').onclick = () => show('menu');
   $('cfg-mode').onchange = () => $('role-field').classList.toggle('hidden', $('cfg-mode').value === 'solo');
@@ -738,6 +741,9 @@ function boot() {
   initMenu();
   wire();
   document.addEventListener('omnimath:lang', () => { applyI18n(); });
+  // Compte obligatoire : sans session on arrive sur la connexion ; une session expirée y ramène aussi (le jeu hors ligne ne vérifie rien tant que la session est locale)
+  document.addEventListener('omnimath:auth', () => gate());
+  if (!loggedIn()) gate();
   // Garde-fou anti-blocage : si plus rien n'avance, on débloque la partie (pause oubliée, tour jamais terminé)
   setInterval(() => {
     if (!G || G.done || $('game').classList.contains('hidden')) return;

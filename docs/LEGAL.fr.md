@@ -1,6 +1,6 @@
 # Mentions légales — Arène Mathématique
 
-*Application OmniMath · version 1.6.2 · en vigueur le 25 décembre 2026*
+*Application OmniMath · version 1.7.0 · en vigueur le 28 décembre 2026*
 
 ## 1. Licence : tous droits réservés
 
@@ -25,17 +25,18 @@ Ces composants restent soumis à leurs propres licences, dont les textes complet
 
 ## 3. Politique de confidentialité
 
-**En bref : l’application ne collecte aucune donnée personnelle.**
+**En bref : un compte est demandé pour jouer. Il ne contient que ce qui est nécessaire : un pseudo, un code secret (conservé chiffré) et un e-mail pour retrouver ton compte.**
 
-- **Pas de compte, pas de publicité, pas de statistiques d’usage, pas de traceurs.**
+- **Compte (obligatoire pour jouer)** : à l’inscription, le serveur de l’Arène reçoit et conserve **uniquement** : ton **pseudo**, ton **code secret** (jamais en clair : il est transformé de façon irréversible), ton **adresse e-mail** (utilisée **seulement** pour t’envoyer un code de récupération si tu le demandes, jamais pour de la publicité ni transmise à des tiers), la **version des conditions** que tu as acceptées et la date de ton acceptation. Un même e-mail peut servir à 3 comptes au plus. Tu peux **changer ton code ou ton e-mail**, te **déconnecter** ou **supprimer ton compte** à tout moment (Mon compte) : la suppression efface ton pseudo, ton e-mail, tes sessions et tes parties classées du serveur. Après 5 codes faux, la connexion est bloquée quelques minutes pour te protéger.
+- **Pas de publicité, pas de statistiques d’usage, pas de traceurs.**
 - **Données conservées sur ton appareil seulement** (stockage local de l’application) : ta progression, tes étoiles, tes réglages, ton profil (nom, couleurs), tes armes forgées et l’historique de tes parties. Rien de cela n’est envoyé nulle part.
-- **Hors ligne** : une fois installée, l’application fonctionne sans réseau. La version web (GitHub Pages) charge simplement les fichiers du jeu ; l’hébergeur (GitHub) peut conserver les journaux techniques habituels (adresse IP) selon sa propre politique.
+- **Hors ligne** : la première connexion demande internet ; ensuite la session reste sur ton appareil et l’application fonctionne sans réseau. La version web (GitHub Pages) charge simplement les fichiers du jeu ; l’hébergeur (GitHub) peut conserver les journaux techniques habituels (adresse IP) selon sa propre politique.
 - **Exports volontaires** : si tu appuies sur « télécharger » ou « partager » (fiche de résultats, livre, modèle de traduction), le fichier est créé sur ton appareil et envoyé seulement vers l’application que tu choisis.
 - **Permissions Android** : vibration (retours de jeu). Aucune autre : ni micro, ni caméra, ni contacts, ni localisation.
 - **Robot Chérif** : ses vérifications (armes, parties) sont faites localement sur ton appareil.
-- **Enfants** : l’application ne demande aucune information et peut être utilisée par des élèves.
+- **Enfants** : le jeu est conçu pour des élèves. On ne demande ni nom réel, ni photo, ni localisation, ni numéro de téléphone ; le pseudo peut être inventé. Si tu as moins de 15 ans, un parent ou un tuteur doit être d’accord (case à cocher à l’inscription).
 - **Effacer tes données** : Réglages → « Effacer ma progression », ou désinstalle l’application.
-- **Mode Classé (facultatif, nécessite un serveur)** : si tu l’utilises, l’application envoie au serveur du Robot Chérif **uniquement** : un identifiant anonyme généré au hasard, ton pseudo, tes armes à certifier, et l’enregistrement de chaque partie classée que tu envoies (graine, suite de gestes, résultat annoncé) afin que le serveur la rejoue. Aucun e-mail, aucune localisation, aucun identifiant publicitaire. Le serveur conserve ces parties et ton pseudo tant que ton compte existe (pour le classement et la lutte contre la triche) ; le classement public n’affiche que le pseudo et les points. Pour supprimer ton compte, utilise « Oublier ce compte » dans l’application, puis demande l’effacement des données par une demande sur la page de contact ci-dessous. L’hébergeur du serveur peut conserver des journaux techniques (adresse IP). Tant que le mode Classé n’est pas utilisé, rien n’est envoyé.
+- **Mode Classé** : si tu l’utilises, l’application envoie au serveur du Robot Chérif **uniquement**, en plus de ton compte : tes armes à certifier, et l’enregistrement de chaque partie classée que tu envoies (graine, suite de gestes, résultat annoncé) afin que le serveur la rejoue. Aucune localisation, aucun identifiant publicitaire. Le serveur conserve ces parties et ton pseudo tant que ton compte existe (pour le classement et la lutte contre la triche) ; le classement public n’affiche que le pseudo et les points. Pour supprimer ton compte, utilise « Mon compte » → « Supprimer mon compte ». L’hébergeur du serveur peut conserver des journaux techniques (adresse IP). Tant que tu n’es pas connecté, rien d’autre n’est envoyé ; ta progression, tes réglages et tes armes restent sur ton appareil.
 - **Autres modes en ligne** (duels entre joueurs…) : cette politique sera mise à jour **avant** leur mise en service.
 
 ## 4. Conditions d’utilisation

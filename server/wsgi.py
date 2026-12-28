@@ -1,10 +1,12 @@
 # Serveur de vérification du Robot Chérif — version Python (WSGI), pour PythonAnywhere gratuit.
 # Python gère HTTP, base SQLite, jetons et limites ; le REJEU des parties est fait par le moteur du jeu (Node, verify-cli.mjs).
 # Aucune dépendance externe (bibliothèque standard uniquement).
-import base64, hashlib, hmac as _hmac, json, os, re, secrets, sqlite3, subprocess, time, glob, unicodedata
+import base64, hashlib, hmac as _hmac, json, os, re, secrets, smtplib, sqlite3, ssl, subprocess, time, glob, unicodedata
+from email.message import EmailMessage
 from urllib.parse import parse_qs
 
-VERSION = '1.6.2'
+VERSION = '1.7.0'
+CONSENT_VERSION = '2026-12'   # version des conditions acceptées à l'inscription
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -81,15 +83,36 @@ def safe_eq(a, b):
     return _hmac.compare_digest(str(a).encode(), str(b).encode())
 
 
-def db():
-    c = sqlite3.connect(DB_PATH, timeout=10)
-    c.row_factory = sqlite3.Row
+_ready = set()
+
+
+def _init(c):
     c.executescript('''
-      CREATE TABLE IF NOT EXISTS players (id TEXT PRIMARY KEY, keyhash TEXT NOT NULL, name TEXT, created INTEGER, strikes INTEGER DEFAULT 0, banned_until INTEGER DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS players (id TEXT PRIMARY KEY, keyhash TEXT NOT NULL DEFAULT '', name TEXT, created INTEGER, strikes INTEGER DEFAULT 0, banned_until INTEGER DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS sessions (sid TEXT PRIMARY KEY, player TEXT NOT NULL, keyhash TEXT NOT NULL, created INTEGER, last INTEGER);
+      CREATE INDEX IF NOT EXISTS sessions_player ON sessions(player);
       CREATE TABLE IF NOT EXISTS issued (tid TEXT PRIMARY KEY, player TEXT, mode TEXT, params TEXT, seed INTEGER, issued INTEGER, used INTEGER DEFAULT 0);
       CREATE TABLE IF NOT EXISTS games (id INTEGER PRIMARY KEY AUTOINCREMENT, player TEXT, mode TEXT, bucket TEXT, seed INTEGER, verdict TEXT, points INTEGER, result TEXT, flags TEXT, reasons TEXT, created INTEGER);
       CREATE INDEX IF NOT EXISTS games_board ON games(mode, bucket, verdict);
     ''')
+    have = {r[1] for r in c.execute('PRAGMA table_info(players)')}
+    for col, typ in (('pseudo_key', 'TEXT'), ('code_hash', 'TEXT'), ('email', 'TEXT'), ('fails', 'INTEGER DEFAULT 0'), ('locked_until', 'INTEGER DEFAULT 0'),
+                     ('rec_hash', 'TEXT'), ('rec_until', 'INTEGER DEFAULT 0'), ('rec_tries', 'INTEGER DEFAULT 0'), ('consent_v', 'TEXT'), ('consent_at', 'INTEGER')):
+        if col not in have:
+            c.execute('ALTER TABLE players ADD COLUMN %s %s' % (col, typ))
+    c.execute('CREATE UNIQUE INDEX IF NOT EXISTS players_pseudo ON players(pseudo_key) WHERE pseudo_key IS NOT NULL')
+    c.execute('CREATE INDEX IF NOT EXISTS players_email ON players(email)')
+    # anciennes identités anonymes (v1.5 à v1.6) : leur clé devient une session
+    c.execute("INSERT OR IGNORE INTO sessions (sid, player, keyhash, created, last) SELECT 'legacy-' || id, id, keyhash, created, created FROM players WHERE keyhash != ''")
+    c.commit()
+
+
+def db():
+    c = sqlite3.connect(DB_PATH, timeout=10)
+    c.row_factory = sqlite3.Row
+    if DB_PATH not in _ready:
+        _init(c)
+        _ready.add(DB_PATH)
     return c
 
 
@@ -126,13 +149,159 @@ class Ctx:
     pass
 
 
+SESSION_DAYS = 180
+
+
 def auth(c, env):
     pid = env.get('HTTP_X_PLAYER', '')
     key = env.get('HTTP_X_KEY', '')
     if not re.fullmatch(r'[0-9a-f]{32}', pid) or len(key) < 20:
-        return None
+        return None, None
+    h = sha(key)
+    ss = c.execute('SELECT * FROM sessions WHERE player = ? AND keyhash = ?', (pid, h)).fetchone()
+    if not ss or NOW() - (ss['last'] or 0) > SESSION_DAYS * 86_400_000:
+        return None, None
     p = c.execute('SELECT * FROM players WHERE id = ?', (pid,)).fetchone()
-    return p if p and safe_eq(p['keyhash'], sha(key)) else None
+    if not p:
+        return None, None
+    if NOW() - (ss['last'] or 0) > 86_400_000:
+        c.execute('UPDATE sessions SET last = ? WHERE sid = ?', (NOW(), ss['sid']))
+        c.commit()
+    return p, ss['sid']
+
+
+# ---- comptes : pseudo + code secret (chiffres), e-mail de récupération ----
+RESERVED = {'admin', 'administrateur', 'administrator', 'moderateur', 'support', 'robot', 'robotcherif', 'cherif', 'omnimath', 'arene', 'systeme', 'system', 'null', 'undefined'}
+WEAK = {'000000', '111111', '123456', '654321', '121212', '112233', '123123', '696969', '101010', '159753', '142536', '123321', '1234567', '12345678', '123456789', '1234567890', '0123456789', '9876543210', '0000000', '00000000'}
+EMAIL_RE = re.compile(r'^[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]{2,}$')
+MAX_PER_EMAIL = 3
+MAX_SESSIONS = 10
+SMTP_HOST, SMTP_PORT = os.environ.get('SMTP_HOST', 'smtp.gmail.com'), int(os.environ.get('SMTP_PORT', '587'))
+SMTP_USER, SMTP_PASS = os.environ.get('SMTP_USER', ''), os.environ.get('SMTP_PASS', '').replace(' ', '')
+SMTP_FROM = os.environ.get('SMTP_FROM', SMTP_USER)
+MAIL_OUTBOX = os.environ.get('MAIL_OUTBOX')   # tests seulement : écrit les e-mails dans un fichier au lieu de les envoyer
+
+
+def pseudo_key(name):
+    s = unicodedata.normalize('NFKD', name)
+    s = ''.join(ch for ch in s if not unicodedata.combining(ch)).casefold()
+    return re.sub(r'[ _-]', '', s)
+
+
+def valid_pseudo(raw):
+    name = re.sub(r' +', ' ', clean_name(raw))
+    k = pseudo_key(name)
+    if len(name) < 3 or len(k) < 3:
+        return None, 'Pseudo trop court (3 à 16 lettres ou chiffres).'
+    if k in RESERVED:
+        return None, 'Ce pseudo est réservé.'
+    return name, None
+
+
+def valid_code(code, pseudo=''):
+    if not isinstance(code, str) or not re.fullmatch(r'\d{6,10}', code):
+        return 'Le code secret doit avoir 6 à 10 chiffres.'
+    if code in WEAK or len(set(code)) == 1:
+        return 'Code trop facile à deviner : change-le.'
+    digits = re.sub(r'\D', '', pseudo)
+    if len(digits) >= 4 and digits in code:
+        return 'Le code ne doit pas être dans ton pseudo.'
+    return None
+
+
+def hash_code(code, salt=None):
+    salt = salt or secrets.token_bytes(16)
+    pre = _hmac.new(SECRET.encode(), code.encode(), 'sha256').digest()   # poivre : une base volée seule ne suffit pas à deviner un code à 6 chiffres
+    if hasattr(hashlib, 'scrypt'):
+        h = hashlib.scrypt(pre, salt=salt, n=2 ** 14, r=8, p=1, dklen=32)
+        return 's$' + salt.hex() + '$' + h.hex()
+    h = hashlib.pbkdf2_hmac('sha256', pre, salt, 200_000, 32)
+    return 'p$' + salt.hex() + '$' + h.hex()
+
+
+def check_code(stored, code):
+    try:
+        kind, salt, _ = stored.split('$')
+        if kind == 's' and not hasattr(hashlib, 'scrypt'):
+            return False
+        return safe_eq(stored, hash_code(code, bytes.fromhex(salt)))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+_DUMMY = None
+
+
+def dummy_check(code):   # temps de calcul identique quand le pseudo n'existe pas
+    global _DUMMY
+    _DUMMY = _DUMMY or hash_code('000000')
+    check_code(_DUMMY, code)
+
+
+def new_session(c, pid):
+    key = secrets.token_urlsafe(24)
+    c.execute('INSERT INTO sessions (sid, player, keyhash, created, last) VALUES (?,?,?,?,?)', (secrets.token_hex(8), pid, sha(key), NOW(), NOW()))
+    old = c.execute('SELECT sid FROM sessions WHERE player = ? ORDER BY last DESC LIMIT -1 OFFSET ?', (pid, MAX_SESSIONS)).fetchall()
+    for r in old:
+        c.execute('DELETE FROM sessions WHERE sid = ?', (r['sid'],))
+    c.commit()
+    return key
+
+
+def lock_msg(p):
+    mins = max(1, -(-(p['locked_until'] - NOW()) // 60_000))
+    return {'error': 'Trop d’essais. Réessaie dans %d min.' % mins, 'retry_min': mins}
+
+
+def try_code(c, p, code):
+    """Vérifie le code d'un joueur avec verrouillage progressif. Renvoie (ok, réponse d'erreur)."""
+    if p['locked_until'] > NOW():
+        return False, (429, lock_msg(p))
+    if p['code_hash'] and check_code(p['code_hash'], str(code or '')):
+        if p['fails']:
+            c.execute('UPDATE players SET fails = 0, locked_until = 0 WHERE id = ?', (p['id'],))
+            c.commit()
+        return True, None
+    fails = (p['fails'] or 0) + 1
+    lock = 0
+    if fails % 5 == 0:
+        lock = NOW() + min(15 * 60_000 * 2 ** (fails // 5 - 1), 86_400_000)
+    c.execute('UPDATE players SET fails = ?, locked_until = ? WHERE id = ?', (fails, lock, p['id']))
+    c.commit()
+    return False, (401, {'error': 'Pseudo ou code incorrect.'})
+
+
+def mask_email(e):
+    if not e or '@' not in e:
+        return ''
+    u, d = e.split('@', 1)
+    return u[:1] + '***@' + d
+
+
+def send_mail(to, subject, text):
+    if MAIL_OUTBOX:
+        with open(MAIL_OUTBOX, 'a', encoding='utf-8') as h:
+            h.write(json.dumps({'to': to, 'subject': subject, 'text': text}, ensure_ascii=False) + '\n')
+        return True
+    if not (SMTP_USER and SMTP_PASS):
+        return False
+    m = EmailMessage()
+    m['From'], m['To'], m['Subject'] = 'Arène Mathématique <%s>' % SMTP_FROM, to, subject
+    m.set_content(text)
+    with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=15) as sm:
+        sm.starttls(context=ssl.create_default_context())
+        sm.login(SMTP_USER, SMTP_PASS)
+        sm.send_message(m)
+    return True
+
+
+def mail_ready():
+    return bool(MAIL_OUTBOX or (SMTP_USER and SMTP_PASS))
+
+
+def find_by_pseudo(c, raw):
+    k = pseudo_key(clean_name(raw))
+    return c.execute('SELECT * FROM players WHERE pseudo_key = ?', (k,)).fetchone() if len(k) >= 3 else None
 
 
 # ---- routes ----
@@ -140,23 +309,151 @@ def r_health(x):
     return 200, {'ok': True, 'version': VERSION, 'time': NOW()}
 
 
-def r_register(x):
-    if limited('reg:' + x.ip, 8, 3_600_000):
-        return 429, {'error': 'Trop d’inscriptions depuis cette adresse.'}
-    pid, key = secrets.token_hex(16), secrets.token_urlsafe(24)
-    name = 'Joueur' + pid[:4]
-    x.c.execute('INSERT INTO players (id, keyhash, name, created) VALUES (?,?,?,?)', (pid, sha(key), name, NOW()))
-    x.c.commit()
-    return 200, {'id': pid, 'key': key, 'name': name}
+def session_reply(c, p):
+    return {'id': p['id'], 'key': new_session(c, p['id']), 'name': p['name']}
 
 
-def r_profile(x):
-    name = clean_name(x.body.get('name'))
-    if len(name) < 2:
-        return 400, {'error': 'Nom trop court (2 à 16 lettres ou chiffres).'}
-    x.c.execute('UPDATE players SET name = ? WHERE id = ?', (name, x.player['id']))
+def r_signup(x):
+    if limited('reg:' + x.ip, 30, 3_600_000):
+        return 429, {'error': 'Trop d’inscriptions depuis cette adresse. Réessaie plus tard.'}
+    b = x.body
+    if b.get('consent') != CONSENT_VERSION:
+        return 400, {'error': 'Tu dois accepter les conditions d’utilisation et la politique de confidentialité.'}
+    name, err = valid_pseudo(b.get('pseudo'))
+    if err:
+        return 400, {'error': err}
+    err = valid_code(b.get('code'), name)
+    if err:
+        return 400, {'error': err}
+    email = str(b.get('email') or '').strip().lower()
+    if len(email) > 254 or not EMAIL_RE.match(email):
+        return 400, {'error': 'Adresse e-mail invalide (elle sert à retrouver ton compte).'}
+    if x.c.execute('SELECT COUNT(*) FROM players WHERE email = ?', (email,)).fetchone()[0] >= MAX_PER_EMAIL:
+        return 409, {'error': 'Cet e-mail est déjà utilisé par %d comptes.' % MAX_PER_EMAIL}
+    pid = secrets.token_hex(16)
+    try:
+        x.c.execute("INSERT INTO players (id, keyhash, name, pseudo_key, code_hash, email, created, consent_v, consent_at) VALUES (?,'',?,?,?,?,?,?,?)",
+                    (pid, name, pseudo_key(name), hash_code(b['code']), email, NOW(), CONSENT_VERSION, NOW()))
+        x.c.commit()
+    except sqlite3.IntegrityError as e:
+        if 'pseudo' not in str(e):
+            raise
+        return 409, {'error': 'Ce pseudo est déjà pris.'}
+    return 200, session_reply(x.c, x.c.execute('SELECT * FROM players WHERE id = ?', (pid,)).fetchone())
+
+
+def r_login(x):
+    if limited('login:' + x.ip, 40, 600_000):
+        return 429, {'error': 'Trop d’essais depuis cette adresse. Patiente quelques minutes.'}
+    p = find_by_pseudo(x.c, x.body.get('pseudo'))
+    code = str(x.body.get('code') or '')
+    if not p or not p['code_hash']:
+        dummy_check(code)
+        return 401, {'error': 'Pseudo ou code incorrect.'}
+    ok, err = try_code(x.c, p, code)
+    if not ok:
+        return err
+    if p['banned_until'] > NOW():
+        return 403, {'error': 'Compte suspendu temporairement (parties rejetées trop souvent).'}
+    return 200, session_reply(x.c, p)
+
+
+def r_logout(x):
+    x.c.execute('DELETE FROM sessions WHERE sid = ?', (x.sid,))
     x.c.commit()
-    return 200, {'ok': True, 'name': name}
+    return 200, {'ok': True}
+
+
+def r_recover_request(x):
+    if limited('rec:' + x.ip, 6, 3_600_000):
+        return 429, {'error': 'Trop de demandes. Réessaie plus tard.'}
+    if not mail_ready():
+        return 503, {'error': 'La récupération par e-mail n’est pas encore activée. Demande un code de récupération à l’administrateur.'}
+    p = find_by_pseudo(x.c, x.body.get('pseudo'))
+    email = str(x.body.get('email') or '').strip().lower()
+    if p and p['email'] and safe_eq(p['email'], email) and not limited('rec:' + p['id'], 3, 3_600_000):
+        token = '%08d' % secrets.randbelow(10 ** 8)
+        x.c.execute('UPDATE players SET rec_hash = ?, rec_until = ?, rec_tries = 0 WHERE id = ?', (sign('rec.' + p['id'] + '.' + token), NOW() + 15 * 60_000, p['id']))
+        x.c.commit()
+        try:
+            send_mail(p['email'], 'Arène Mathématique : code de récupération',
+                      'Bonjour %s,\n\nTon code de récupération : %s\n\nIl est valable 15 minutes. Si tu n’as rien demandé, ignore ce message : ton compte reste protégé.\n\nArène Mathématique · OmniMath' % (p['name'], token))
+        except Exception:  # noqa: BLE001
+            return 503, {'error': 'L’envoi de l’e-mail a échoué. Réessaie plus tard ou contacte l’administrateur.'}
+    return 200, {'ok': True, 'message': 'Si le pseudo et l’e-mail correspondent, un code vient d’être envoyé (valable 15 minutes).'}
+
+
+def r_recover_confirm(x):
+    if limited('recc:' + x.ip, 20, 3_600_000):
+        return 429, {'error': 'Trop d’essais. Réessaie plus tard.'}
+    p = find_by_pseudo(x.c, x.body.get('pseudo'))
+    token = re.sub(r'\D', '', str(x.body.get('token') or ''))
+    bad = (400, {'error': 'Code de récupération incorrect ou expiré.'})
+    if not p or not p['rec_hash'] or p['rec_until'] < NOW() or (p['rec_tries'] or 0) >= 5:
+        return bad
+    x.c.execute('UPDATE players SET rec_tries = rec_tries + 1 WHERE id = ?', (p['id'],))
+    x.c.commit()
+    if not safe_eq(p['rec_hash'], sign('rec.' + p['id'] + '.' + token)):
+        return bad
+    err = valid_code(x.body.get('code'), p['name'])
+    if err:
+        return 400, {'error': err}
+    x.c.execute('UPDATE players SET code_hash = ?, fails = 0, locked_until = 0, rec_hash = NULL, rec_until = 0, rec_tries = 0 WHERE id = ?', (hash_code(x.body['code']), p['id']))
+    x.c.execute('DELETE FROM sessions WHERE player = ?', (p['id'],))
+    x.c.commit()
+    return 200, session_reply(x.c, p)
+
+
+def r_code(x):
+    ok, err = try_code(x.c, x.player, x.body.get('old'))
+    if not ok:
+        return err
+    e = valid_code(x.body.get('new'), x.player['name'])
+    if e:
+        return 400, {'error': e}
+    x.c.execute('UPDATE players SET code_hash = ? WHERE id = ?', (hash_code(x.body['new']), x.player['id']))
+    x.c.execute('DELETE FROM sessions WHERE player = ? AND sid != ?', (x.player['id'], x.sid))
+    x.c.commit()
+    return 200, {'ok': True}
+
+
+def r_email(x):
+    ok, err = try_code(x.c, x.player, x.body.get('code'))
+    if not ok:
+        return err
+    email = str(x.body.get('email') or '').strip().lower()
+    if len(email) > 254 or not EMAIL_RE.match(email):
+        return 400, {'error': 'Adresse e-mail invalide.'}
+    if x.c.execute('SELECT COUNT(*) FROM players WHERE email = ? AND id != ?', (email, x.player['id'])).fetchone()[0] >= MAX_PER_EMAIL:
+        return 409, {'error': 'Cet e-mail est déjà utilisé par %d comptes.' % MAX_PER_EMAIL}
+    x.c.execute('UPDATE players SET email = ? WHERE id = ?', (email, x.player['id']))
+    x.c.commit()
+    return 200, {'ok': True, 'email': mask_email(email)}
+
+
+def r_delete(x):
+    ok, err = try_code(x.c, x.player, x.body.get('code'))
+    if not ok:
+        return err
+    pid = x.player['id']
+    for t in ('games', 'issued'):
+        x.c.execute('DELETE FROM %s WHERE player = ?' % t, (pid,))
+    x.c.execute('DELETE FROM sessions WHERE player = ?', (pid,))
+    x.c.execute('DELETE FROM players WHERE id = ?', (pid,))
+    x.c.commit()
+    return 200, {'ok': True}
+
+
+def r_admin_reset(x):
+    if not _admin(x):
+        return 403, {'error': 'Interdit.'}
+    p = find_by_pseudo(x.c, x.body.get('pseudo'))
+    if not p:
+        return 404, {'error': 'Pseudo inconnu.'}
+    token = '%08d' % secrets.randbelow(10 ** 8)
+    x.c.execute('UPDATE players SET rec_hash = ?, rec_until = ?, rec_tries = 0 WHERE id = ?', (sign('rec.' + p['id'] + '.' + token), NOW() + 24 * 3_600_000, p['id']))
+    x.c.commit()
+    return 200, {'pseudo': p['name'], 'token': token, 'valid_hours': 24}
 
 
 def r_certify(x):
@@ -279,7 +576,7 @@ def r_me(x):
 
     def mine(m):
         return [dict(r) for r in x.c.execute("SELECT bucket, MAX(points) AS best, COUNT(*) AS games FROM games WHERE player = ? AND mode = ? AND verdict = 'accepted' GROUP BY bucket", (p['id'], m)).fetchall()]
-    return 200, {'id': p['id'], 'name': p['name'], 'strikes': p['strikes'], 'banned': p['banned_until'] > NOW(), 'battle': mine('battle'), 'clash': mine('clash')}
+    return 200, {'id': p['id'], 'name': p['name'], 'email': mask_email(p['email']), 'mail': mail_ready(), 'strikes': p['strikes'], 'banned': p['banned_until'] > NOW(), 'battle': mine('battle'), 'clash': mine('clash')}
 
 
 def _admin(x):
@@ -308,11 +605,13 @@ def r_decide(x):
 
 
 ROUTES = {
-    'GET /api/health': r_health, 'POST /api/register': r_register, 'POST /api/profile': r_profile, 'POST /api/certify': r_certify,
+    'GET /api/health': r_health, 'POST /api/signup': r_signup, 'POST /api/login': r_login, 'POST /api/logout': r_logout,
+    'POST /api/recover/request': r_recover_request, 'POST /api/recover/confirm': r_recover_confirm, 'POST /api/code': r_code, 'POST /api/email': r_email,
+    'POST /api/account/delete': r_delete, 'POST /api/admin/reset': r_admin_reset, 'POST /api/certify': r_certify,
     'GET /api/seed': r_seed, 'POST /api/submit': r_submit, 'GET /api/leaderboard': r_board, 'GET /api/me': r_me,
     'GET /api/admin/review': r_review, 'POST /api/admin/decide': r_decide,
 }
-PUBLIC = {'GET /api/health', 'POST /api/register', 'GET /api/leaderboard', 'GET /api/admin/review', 'POST /api/admin/decide'}
+PUBLIC = {'GET /api/health', 'POST /api/signup', 'POST /api/login', 'POST /api/recover/request', 'POST /api/recover/confirm', 'GET /api/leaderboard', 'GET /api/admin/review', 'POST /api/admin/decide', 'POST /api/admin/reset'}
 
 
 def application(env, start):
@@ -342,7 +641,7 @@ def application(env, start):
         if not h:
             return out(404, {'error': 'Route inconnue.'})
         x = Ctx()
-        x.env, x.ip, x.q, x.body, x.player = env, ip, parse_qs(env.get('QUERY_STRING', '')), {}, None
+        x.env, x.ip, x.q, x.body, x.player, x.sid = env, ip, parse_qs(env.get('QUERY_STRING', '')), {}, None, None
         if method == 'POST':
             n = int(env.get('CONTENT_LENGTH') or 0)
             if n > 400_000:
@@ -356,7 +655,7 @@ def application(env, start):
                 return out(400, {'error': 'JSON invalide'})
         c = x.c = db()
         if key not in PUBLIC:
-            x.player = auth(c, env)
+            x.player, x.sid = auth(c, env)
             if not x.player:
                 return out(401, {'error': 'Identification requise : inscris-toi d’abord.'})
             if x.player['banned_until'] > NOW():

@@ -36,7 +36,9 @@
         var t0 = Date.now(), ctl = new AbortController(), to = setTimeout(function () { ctl.abort(); }, 6000);
         fetch(f + '?d=' + t0, { signal: ctl.signal, cache: 'no-store' }).then(function (r) { clearTimeout(to); document.getElementById('diag').textContent += f + ' : ' + r.status + ' (' + (Date.now() - t0) + ' ms)\n'; }).catch(function () { document.getElementById('diag').textContent += f + ' : BLOQUÉ / ABSENT\n'; });
       });
-    }, 2500);
+      // Réseau lent : si le jeu démarre finalement, on retire la bannière toute seule.
+      var w = setInterval(function () { if (window.__omniOK) { clearInterval(w); try { d.remove(); } catch (e) {} } }, 500);
+    }, 12000);
   </script>
 </head>
 <body>
@@ -65,11 +67,15 @@
         <button id="m-codex" class="ghost" data-i18n="m.codex"></button>
         <button id="m-sheet" class="ghost" data-i18n="m.sheet"></button>
         <button id="m-prof" data-i18n="m.prof"></button>
+        <button id="m-acc" class="ghost" data-i18n="m.acc"></button>
         <button id="m-set" class="ghost" data-i18n="m.set"></button>
         <button id="m-help" class="ghost" data-i18n="m.help"></button>
       </div>
       <p class="fine" data-i18n="app.offline"></p>
     </section>
+
+    <!-- ===== CONNEXION / COMPTE ===== -->
+    <section id="auth" class="screen hidden"></section>
 
     <!-- ===== PARTIE LIBRE : réglages ===== -->
     <section id="setup" class="screen hidden">

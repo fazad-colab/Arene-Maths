@@ -15,17 +15,22 @@ let clock = 1_800_000_000_000; const setClock = (v) => { clock = v; fs.writeFile
 const PORT = 18000 + Math.floor(Math.random() * 1000);
 let proc;
 if (!skip) {
-  proc = spawn('python3', ['server/run_local.py'], { env: { ...process.env, PORT: String(PORT), DATA_DIR: dir, SECRET: 'secret-py', CHERIF_TEST_CLOCK: clockFile, ADMIN_KEY: 'adm', RATE_LIMIT: '10000', NODE_BIN: process.execPath }, stdio: 'ignore' });
+  proc = spawn('python3', ['server/run_local.py'], { env: { ...process.env, PORT: String(PORT), DATA_DIR: dir, SECRET: 'secret-py', CHERIF_TEST_CLOCK: clockFile, ADMIN_KEY: 'adm', MAIL_OUTBOX: path.join(dir, 'outbox.jsonl'), RATE_LIMIT: '10000', NODE_BIN: process.execPath }, stdio: 'ignore' });
   for (let i = 0; i < 50; i++) { try { if ((await fetch(`http://127.0.0.1:${PORT}/api/health`)).ok) break; } catch { /* attente */ } await new Promise((r) => setTimeout(r, 100)); }
 }
 test.after(() => { proc?.kill(); fs.rmSync(dir, { recursive: true, force: true }); });
-const call = async (method, url, { body, who } = {}) => {
+const call = async (method, url, { body, who, admin } = {}) => {
   const h = { 'content-type': 'application/json' };
+  if (admin) h['x-admin'] = admin;
   if (who) { h['x-player'] = who.id; h['x-key'] = who.key; }
   const r = await fetch(`http://127.0.0.1:${PORT}` + url, { method, headers: h, body: body ? JSON.stringify(body) : undefined });
   return { status: r.status, json: await r.json() };
 };
-const newPlayer = async (name) => { const r = await call('POST', '/api/register'); await call('POST', '/api/profile', { who: r.json, body: { name } }); return r.json; };
+let seq = 0;
+const nextCode = () => '73' + String(1000 + 7 * ++seq).padStart(4, '0');
+const signup = (pseudo, o = {}) => call('POST', '/api/signup', { body: { pseudo, code: nextCode(), email: `joueur${seq}@exemple.km`, consent: '2026-12', ...o } });
+const newPlayer = async (name) => { const r = await signup(name); assert.equal(r.status, 200, JSON.stringify(r.json)); return r.json; };
+const outbox = () => (fs.existsSync(path.join(dir, 'outbox.jsonl')) ? fs.readFileSync(path.join(dir, 'outbox.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 function bot(ci, seed) {
   const st = newBattle({ ci, seed, custom: [] }); start(st); recStart(st);
   while (!st.over && st.tick < 60 * 60 * 6) {
@@ -68,7 +73,7 @@ test('Python : lecture du fichier .env (mysite/.env) et pont bottle_app', { skip
 });
 
 test('Python : santé, inscription, authentification', { skip }, async () => {
-  assert.equal((await call('GET', '/api/health')).json.version, '1.6.2');
+  assert.equal((await call('GET', '/api/health')).json.version, '1.7.0');
   assert.equal((await call('GET', '/api/me')).status, 401);
   const p = await newPlayer('Ada Py');
   const r = await call('GET', '/api/me', { who: p });
@@ -109,4 +114,128 @@ test('Python : certification d’arme et entrées invalides', { skip }, async ()
   assert.equal((await call('GET', '/api/seed?mode=battle&ci=99', { who: p })).status, 400);
   assert.equal((await call('GET', '/api/leaderboard?mode=zzz')).status, 400);
   assert.equal((await call('GET', '/api/admin/review')).status, 403);
+});
+
+// ---------------- comptes (v1.7) ----------------
+test('Comptes : inscription — consentement, pseudo, code, e-mail, doublons', { skip }, async () => {
+  setClock(clock + 2 * 3_600_000);
+  const base = { pseudo: 'Fazad K', code: '482915', email: 'Fazad@Exemple.km', consent: '2026-12' };
+  const go = (o) => call('POST', '/api/signup', { body: { ...base, ...o } });
+  assert.equal((await go({ consent: undefined })).status, 400);
+  assert.equal((await go({ consent: '1999' })).status, 400);
+  assert.equal((await go({ pseudo: 'ab' })).status, 400);
+  assert.equal((await go({ pseudo: 'Admin' })).status, 400);
+  assert.equal((await go({ pseudo: 'Robot Chérif' })).status, 400);
+  for (const code of ['123456', '111111', '12345', 'abcdef', '12345678901', '654321', '4829']) assert.equal((await go({ code })).status, 400, code);
+  assert.equal((await go({ pseudo: 'Fazad4829', code: '482915' })).status, 400, 'code contenu dans le pseudo');
+  assert.equal((await go({ email: 'pas-un-email' })).status, 400);
+  const ok = await go({});
+  assert.equal(ok.status, 200, JSON.stringify(ok.json)); assert.equal(ok.json.name, 'Fazad K');
+  for (const dup of ['fazad k', 'FAZAD-K', 'Fazád_K', 'fazadk']) assert.equal((await go({ pseudo: dup, email: 'autre@exemple.km' })).status, 409, dup);
+  assert.equal((await go({ pseudo: 'Fazad B', code: '482916' })).status, 200);
+  assert.equal((await go({ pseudo: 'Fazad C', code: '482917' })).status, 200);
+  const four = await go({ pseudo: 'Fazad D', code: '482918' });
+  assert.equal(four.status, 409); assert.match(four.json.error, /e-mail/);
+  const me = await call('GET', '/api/me', { who: ok.json });
+  assert.equal(me.json.email, 'f***@exemple.km'); assert.equal(me.json.name, 'Fazad K');
+});
+
+test('Comptes : connexion, message neutre, verrouillage progressif', { skip }, async () => {
+  const p = await newPlayer('Login Un'); const code = String(73_000_000 + 0);
+  const row = (await call('POST', '/api/login', { body: { pseudo: 'login un', code: 'x' } }));
+  assert.equal(row.status, 401);
+  const unknown = await call('POST', '/api/login', { body: { pseudo: 'inconnu total', code: '482915' } });
+  assert.equal(unknown.status, 401); assert.equal(unknown.json.error, row.json.error, 'même message : pas de fuite sur l’existence du pseudo');
+  // le bon code de ce joueur : on le retrouve via une inscription dédiée
+  const r = await signup('Login Deux'); const good = r.json; void code; void p; void good;
+  const seqCode = '73' + String(1000 + 7 * seq).padStart(4, '0');
+  const ok = await call('POST', '/api/login', { body: { pseudo: 'LOGIN deux', code: seqCode } });
+  assert.equal(ok.status, 200); assert.notEqual(ok.json.key, good.key, 'chaque appareil a sa session');
+  assert.equal((await call('GET', '/api/me', { who: ok.json })).status, 200);
+  assert.equal((await call('GET', '/api/me', { who: good })).status, 200, 'l’ancienne session reste valable');
+  for (let i = 0; i < 5; i++) assert.equal((await call('POST', '/api/login', { body: { pseudo: 'Login Deux', code: '999991' } })).status, 401);
+  const locked = await call('POST', '/api/login', { body: { pseudo: 'Login Deux', code: seqCode } });
+  assert.equal(locked.status, 429, 'même le bon code est refusé pendant le verrouillage'); assert.match(locked.json.error, /\d+ min/);
+  setClock(clock + 16 * 60_000);
+  for (let i = 0; i < 5; i++) assert.equal((await call('POST', '/api/login', { body: { pseudo: 'Login Deux', code: '999991' } })).status, 401, 'déverrouillé après 15 min');
+  setClock(clock + 16 * 60_000);
+  assert.equal((await call('POST', '/api/login', { body: { pseudo: 'Login Deux', code: seqCode } })).status, 429, 'deuxième verrouillage plus long (30 min)');
+  setClock(clock + 20 * 60_000);
+  assert.equal((await call('POST', '/api/login', { body: { pseudo: 'Login Deux', code: seqCode } })).status, 200, 'puis déverrouillé');
+});
+
+test('Comptes : déconnexion, changement de code, suppression', { skip }, async () => {
+  const r = await signup('Code Trois'); const c0 = '73' + String(1000 + 7 * seq).padStart(4, '0'); const a = r.json;
+  const b = (await call('POST', '/api/login', { body: { pseudo: 'Code Trois', code: c0 } })).json;
+  assert.equal((await call('POST', '/api/code', { who: a, body: { old: '000001', new: '580214' } })).status, 401);
+  assert.equal((await call('POST', '/api/code', { who: a, body: { old: c0, new: '123456' } })).status, 400);
+  assert.equal((await call('POST', '/api/code', { who: a, body: { old: c0, new: '580214' } })).status, 200);
+  assert.equal((await call('GET', '/api/me', { who: a })).status, 200, 'la session courante reste');
+  assert.equal((await call('GET', '/api/me', { who: b })).status, 401, 'les autres appareils sont déconnectés');
+  assert.equal((await call('POST', '/api/login', { body: { pseudo: 'Code Trois', code: c0 } })).status, 401);
+  const c = (await call('POST', '/api/login', { body: { pseudo: 'Code Trois', code: '580214' } })).json;
+  assert.equal((await call('POST', '/api/logout', { who: c })).status, 200);
+  assert.equal((await call('GET', '/api/me', { who: c })).status, 401);
+  // suppression du compte
+  assert.equal((await call('POST', '/api/account/delete', { who: a, body: { code: '111222' } })).status, 401);
+  assert.equal((await call('POST', '/api/account/delete', { who: a, body: { code: '580214' } })).status, 200);
+  assert.equal((await call('GET', '/api/me', { who: a })).status, 401);
+  assert.equal((await call('POST', '/api/login', { body: { pseudo: 'Code Trois', code: '580214' } })).status, 401);
+  assert.equal((await signup('Code Trois')).status, 200, 'le pseudo est de nouveau libre');
+});
+
+test('Comptes : récupération par e-mail et par code administrateur', { skip }, async () => {
+  setClock(clock + 2 * 3_600_000);
+  const r = await signup('Oubli Quatre', { email: 'oubli@exemple.km' }); const old = r.json; const c0 = '73' + String(1000 + 7 * seq).padStart(4, '0');
+  const n0 = outbox().length;
+  const rq = (o) => call('POST', '/api/recover/request', { body: { pseudo: 'Oubli Quatre', email: 'oubli@exemple.km', ...o } });
+  const wrong = await rq({ email: 'autre@exemple.km' }); const unknown = await rq({ pseudo: 'Personne Ici' });
+  assert.equal(wrong.status, 200); assert.equal(unknown.json.message, wrong.json.message); assert.equal(outbox().length, n0, 'aucun e-mail si les données ne correspondent pas');
+  assert.equal((await rq({})).status, 200);
+  const mail = outbox().at(-1); assert.equal(mail.to, 'oubli@exemple.km'); const token = mail.text.match(/\b(\d{8})\b/)[1];
+  const cf = (o) => call('POST', '/api/recover/confirm', { body: { pseudo: 'Oubli Quatre', token, code: '640913', ...o } });
+  assert.equal((await cf({ token: '00000000' })).status, 400);
+  assert.equal((await cf({ code: '123456' })).status, 400, 'nouveau code faible refusé');
+  const ok = await cf({}); assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  assert.equal((await call('GET', '/api/me', { who: old })).status, 401, 'les anciennes sessions sont fermées');
+  assert.equal((await call('POST', '/api/login', { body: { pseudo: 'Oubli Quatre', code: c0 } })).status, 401);
+  assert.equal((await call('POST', '/api/login', { body: { pseudo: 'Oubli Quatre', code: '640913' } })).status, 200);
+  assert.equal((await cf({})).status, 400, 'le code de récupération est à usage unique');
+  // expiration (15 min) et essais limités
+  await rq({}); const t2 = outbox().at(-1).text.match(/\b(\d{8})\b/)[1];
+  for (let i = 0; i < 5; i++) await cf({ token: '11111111' });
+  assert.equal((await cf({ token: t2 })).status, 400, 'bloqué après 5 essais faux');
+  setClock(clock + 2 * 3_600_000); await rq({}); const t3 = outbox().at(-1).text.match(/\b(\d{8})\b/)[1];
+  setClock(clock + 16 * 60_000);
+  assert.equal((await cf({ token: t3 })).status, 400, 'expiré après 15 min');
+  // code de l'administrateur
+  assert.equal((await call('POST', '/api/admin/reset', { body: { pseudo: 'Oubli Quatre' } })).status, 403);
+  assert.equal((await call('POST', '/api/admin/reset', { admin: 'adm', body: { pseudo: 'Inconnu Zéro' } })).status, 404);
+  const ad = await call('POST', '/api/admin/reset', { admin: 'adm', body: { pseudo: 'oubli quatre' } });
+  assert.equal(ad.status, 200); assert.match(ad.json.token, /^\d{8}$/);
+  assert.equal((await cf({ token: ad.json.token, code: '752061' })).status, 200);
+});
+
+test('Comptes : le code n’est jamais stocké en clair', { skip }, async () => {
+  const r = await signup('Hash Cinq'); const c0 = '73' + String(1000 + 7 * seq).padStart(4, '0'); void r;
+  const out = spawnSync('python3', ['-c', `import sqlite3,sys; c=sqlite3.connect('${path.join(dir, 'arene.sqlite')}'); print(c.execute("select code_hash, email from players where pseudo_key='hashcinq'").fetchone())`], { encoding: 'utf8' });
+  assert.match(out.stdout, /'s\$[0-9a-f]{32}\$[0-9a-f]{64}'/, out.stderr); assert.ok(!out.stdout.includes(c0));
+});
+
+test('Comptes : migration d’une ancienne base (identités anonymes v1.6)', { skip }, async () => {
+  const d2 = fs.mkdtempSync(path.join(os.tmpdir(), 'arene-mig-'));
+  const r = spawnSync('python3', ['-c', `
+import os, sys, io, json, sqlite3; sys.path.insert(0, 'server')
+os.environ.update(DATA_DIR='${d2}', SECRET='x', REQUIRE_HTTPS='0', MAIL_OUTBOX='${d2}/o')
+c = sqlite3.connect('${d2}/arene.sqlite')
+c.executescript("CREATE TABLE players (id TEXT PRIMARY KEY, keyhash TEXT NOT NULL, name TEXT, created INTEGER, strikes INTEGER DEFAULT 0, banned_until INTEGER DEFAULT 0); INSERT INTO players VALUES ('" + 'a'*32 + "', 'hh', 'Joueurabcd', 1, 0, 0);"); c.commit(); c.close()
+import wsgi
+def call(m, p, body=None):
+    b = json.dumps(body).encode() if body else b''; got = {}
+    env = {'REQUEST_METHOD': m, 'PATH_INFO': p, 'QUERY_STRING': '', 'wsgi.input': io.BytesIO(b), 'CONTENT_LENGTH': str(len(b)), 'REMOTE_ADDR': '9.9.9.9'}
+    out = wsgi.application(env, lambda s, h: got.setdefault('s', s)); return got['s'][:3], json.loads(out[0])
+print(call('POST', '/api/signup', {'pseudo': 'Test Mig', 'code': '482915', 'email': 'a@b.km', 'consent': '2026-12'})[0], call('POST', '/api/login', {'pseudo': 'test mig', 'code': '482915'})[0])
+c = sqlite3.connect('${d2}/arene.sqlite'); print(c.execute("select count(*) from sessions where sid like 'legacy-%'").fetchone()[0])`], { encoding: 'utf8' });
+  fs.rmSync(d2, { recursive: true, force: true });
+  assert.equal(r.stdout.trim().replace(/\s+/g, ' '), '200 200 1', r.stderr);
 });

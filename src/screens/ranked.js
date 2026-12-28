@@ -7,6 +7,7 @@ import { SKILLS } from '../battle/engine.js';
 import { clashWeapons, battleWeapons, forgeStore } from './forge.js';
 import { playBattle } from './battle.js';
 import * as RK from '../ranked.js';
+import { gate, openAccount } from './auth.js';
 
 const errMsg = (e) => ({ INSECURE: t('rk.badurl'), NO_SERVER: t('rk.err.nosrv'), OFFLINE: t('rk.err.offline'), TIMEOUT: t('rk.err.timeout') }[e.message] ?? e.message);
 const certOf = (w) => !!w.cert && w.certFor === RK.rkState().id;
@@ -22,7 +23,7 @@ async function home() {
   if (!st.url) return setup();
   const body = page(t('rk.title'), `<p class="fine">${esc(t('rk.connecting'))}</p>`, 'menu');
   try { await RK.health(); } catch (e) { return fail(body, e); }
-  if (!st.id) return register();
+  if (!st.id) return gate();
   menu();
 }
 function fail(body, e) {
@@ -41,17 +42,6 @@ function setup() {
     if (!RK.isSecureUrl(u)) { $('rk-msg').textContent = t('rk.badurl'); return; }
     RK.setServer(u); $('rk-msg').textContent = t('rk.connecting');
     try { await RK.health(); home(); } catch (e) { $('rk-msg').textContent = errMsg(e); }
-  };
-  void body;
-}
-function register() {
-  const pf = getProfile();
-  const body = page(t('rk.title'), `<p class="fine left">${esc(t('rk.reg.intro'))}</p>
-    <label class="field">${esc(t('rk.pseudo'))}<input id="rk-name" type="text" maxlength="16" autocomplete="off" value="${esc(pf.name || '')}"></label>
-    <div class="row"><button id="rk-reg" class="primary">${esc(t('rk.reg.go'))}</button></div><div id="rk-msg" class="fine left"></div>`, 'menu');
-  $('rk-reg').onclick = async () => {
-    $('rk-msg').textContent = '…';
-    try { await RK.ensurePlayer($('rk-name').value.trim()); menu(); } catch (e) { $('rk-msg').textContent = errMsg(e); }
   };
   void body;
 }
@@ -180,15 +170,4 @@ function weaponsPage() {
 }
 
 // ---------- compte ----------
-function account() {
-  const s = RK.rkState();
-  const body = page(t('rk.account'), `<p class="fine left">${esc(t('rk.srv'))} : <b>${esc(s.url)}</b></p>
-    <label class="field">${esc(t('rk.pseudo'))}<input id="rk-name" type="text" maxlength="16" value="${esc(s.name ?? '')}"></label>
-    <div class="row"><button id="rk-save" class="primary">${esc(t('rk.save'))}</button>${s.fixed ? '' : `<button id="rk-srv" class="ghost">${esc(t('rk.changesrv'))}</button>`}<button id="rk-forget" class="ghost danger">${esc(t('rk.forget'))}</button><button id="rk-back" class="ghost">${esc(t('puz.back'))}</button></div><div id="rk-msg" class="fine left"></div>
-    <p class="fine left">${esc(t('rk.privacy'))}</p>`, 'menu');
-  back();
-  $('rk-save').onclick = async () => { try { await RK.rename($('rk-name').value.trim()); $('rk-msg').textContent = '✓'; } catch (e) { $('rk-msg').textContent = errMsg(e); } };
-  if ($('rk-srv')) $('rk-srv').onclick = setup;
-  $('rk-forget').onclick = () => { if (confirm(t('rk.forgetq'))) { RK.forget(); home(); } };
-  void body;
-}
+const account = () => openAccount();

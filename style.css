@@ -389,3 +389,16 @@ body.ingame #app{max-width:none;padding:0;margin:0}
 .bk-pre{background:#0b1226;padding:8px;border-radius:8px;overflow-x:auto;font-size:12px}
 .bk-toc{margin:8px 0}.bk-toc a{display:block;padding:3px 0;color:var(--fg);text-decoration:none}.bk-toc a.lv2{padding-left:16px;opacity:.85;font-size:13px}
 .bk-t tr.me td{background:rgba(255,180,84,.18)}.hub button:disabled{opacity:.5}
+
+/* ===== Connexion / compte ===== */
+#auth{overflow-y:auto;align-items:center;padding:12px}
+.au-card{width:min(520px,100%);display:flex;flex-direction:column;gap:10px}
+.au-card .brand{text-align:center}
+.au-card .brand h1{font-size:22px;margin:4px 0}
+.au-card input[type=text],.au-card input[type=password],.au-card input[type=email]{width:100%}
+.au-card .row{display:flex;flex-wrap:wrap;gap:8px}
+.au-msg{min-height:1.4em;color:#fca5a5}
+.au-consent{display:flex;gap:8px;align-items:flex-start;color:var(--mut)}
+.au-eye{display:flex;gap:6px;align-items:center}
+.au-card input[type=text],.au-card input[type=password],.au-card input[type=email]{background:#1a2234;color:#f1f5f9;border:1px solid #2a3550;border-radius:10px;padding:10px;font-size:16px}
+.au-consent{text-align:left}.au-consent input{margin-top:3px;flex:none}
