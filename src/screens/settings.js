@@ -12,65 +12,74 @@ import { setPerfMode } from '../arena.js';
 import { openLegal } from './legal.js';
 import { hudEditor, getLayout, resetHud, setAllOpacity, HUD_COUNT } from '../hud.js';
 
-// ---------- Réglages ----------
+// ---------- Réglages : un menu de blocs, chaque bloc sur sa propre page (pas de long défilement) ----------
+const BLOCKS = [
+  { id: 'lang', ico: '🌍', k: 'set.b.lang' }, { id: 'sound', ico: '🎵', k: 'set.b.sound' }, { id: 'game', ico: '🎮', k: 'set.b.game' },
+  { id: 'hud', ico: '🕹', k: 'set.b.hud' }, { id: 'teacher', ico: '🎓', k: 'set.b.teacher' }, { id: 'data', ico: '📜', k: 'set.b.data' },
+];
+const chk = (id, on, k) => `<label class="check"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}> ${esc(t(k))}</label>`;
+
 export function openSettings() {
+  page(t('set.title'), `<div class="set-hub">${BLOCKS.map((b) => `<button data-b="${b.id}"><span>${b.ico}</span><b>${esc(t(b.k))}</b></button>`).join('')}</div>`, 'menu');
+  $('page-body').querySelectorAll('[data-b]').forEach((b) => { b.onclick = () => (b.dataset.b === 'teacher' ? openTeacher() : openBlock(b.dataset.b)); });
+}
+
+function openBlock(id) {
   const s = settings();
-  const body = page(t('set.title'), `
-    <label class="field">${esc(t('set.lang'))}<select id="st-lang">${LANGS.map(([k, n]) => `<option value="${k}" ${s.lang === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
-    <label class="check"><input type="checkbox" id="st-sound" ${s.sound ? 'checked' : ''}> ${esc(t('set.sound'))}</label>
-    <label class="check"><input type="checkbox" id="st-vib" ${s.vibrate ? 'checked' : ''}> ${esc(t('set.vibrate'))}</label>
-    <label class="check"><input type="checkbox" id="st-music" ${s.music !== false ? 'checked' : ''}> ${esc(t('set.music'))}</label>
-    <label class="field">${esc(t('set.musicvol'))}<input type="range" id="st-mvol" min="0" max="100" step="5" value="${Math.round((s.musicVol ?? 0.6) * 100)}"></label>
-    <label class="check"><input type="checkbox" id="st-cteam" ${s.chatTeam !== false ? 'checked' : ''}> ${esc(t('set.chatteam'))}</label>
-    <label class="check"><input type="checkbox" id="st-cfoe" ${s.chatFoe !== false ? 'checked' : ''}> ${esc(t('set.chatfoe'))}</label>
-    <label class="check"><input type="checkbox" id="st-voice" ${s.voice !== false ? 'checked' : ''}> ${esc(t('set.voice'))}</label>
-    <label class="field">${esc(t('set.voicevol'))}<input type="range" id="st-vvol" min="0" max="100" step="5" value="${Math.round((s.voiceVol ?? 0.9) * 100)}"></label>
-    <label class="field">${esc(t('set.tb'))}<select id="st-tb"><option value="auto">${esc(t('set.auto'))}</option>${tracksOf('battle').map((x) => `<option value="${x.id}" ${s.trackBattle === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>
-    <label class="field">${esc(t('set.tm'))}<select id="st-tm"><option value="auto">${esc(t('set.auto'))}</option>${tracksOf('menu').map((x) => `<option value="${x.id}" ${s.trackMenu === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>
-    <label class="check"><input type="checkbox" id="st-dance" ${s.dance !== false ? 'checked' : ''}> ${esc(t('set.dance'))}</label>
-    <label class="check"><input type="checkbox" id="st-coach" ${s.coach !== false ? 'checked' : ''}> ${esc(t('set.coach'))}</label>
-    <label class="field">${esc(t('set.perf'))}<select id="st-perf">${['auto', 'high', 'low'].map((q) => `<option value="${q}" ${s.perf === q ? 'selected' : ''}>${esc(t('perf.' + q))}</option>`).join('')}</select></label>
-    <h3>${esc(t('set.react'))} : <b id="st-react-v">${s.react} s</b></h3>
-    <input type="range" id="st-react" min="0" max="10" step="1" value="${s.react}">
-    <p class="fine left">${esc(t('set.react.hint'))}</p>
-    <h3>${esc(t('set.hud'))}</h3>
-    <div class="hudsel">${Array.from({ length: HUD_COUNT }, (_, i) => `<button data-hud="${i + 1}" class="${s.hud === i + 1 ? 'sel' : ''}">${i + 1} · ${esc(t('hud.' + (i + 1)))}</button>`).join('')}</div>
-    <div id="st-hed"></div>
-    <label class="field">${esc(t('set.hud.all'))}<input type="range" id="st-hall" min="0" max="100" step="5" value="${Math.round(getLayout(s.hud).hand.o * 100)}"></label>
-    <button id="st-hreset" class="ghost">${esc(t('set.hud.reset'))}</button>
-    <button id="st-legal" class="ghost">${esc(t('set.legal'))}</button>
-    <button id="st-teacher" class="ghost">🎓 ${esc(t('set.teacher'))}</button>
-    <button id="st-tpl" class="ghost">🌍 ${esc(t('set.template'))}</button>
-    <p class="fine left">${esc(t('set.shinote'))}</p>
-    <button id="st-reset" class="ghost danger">${esc(t('set.reset'))}</button>`, 'menu');
-  $('st-lang').onchange = () => { saveSettings({ lang: $('st-lang').value }); setLang($('st-lang').value); document.dispatchEvent(new Event('omnimath:lang')); openSettings(); };
-  $('st-sound').onchange = () => { saveSettings({ sound: $('st-sound').checked }); sfx('click'); };
-  $('st-vib').onchange = () => saveSettings({ vibrate: $('st-vib').checked });
-  $('st-music').onchange = () => { saveSettings({ music: $('st-music').checked }); music.refresh(); };
-  $('st-mvol').oninput = () => { saveSettings({ musicVol: Number($('st-mvol').value) / 100 }); music.refresh(); };
-  $('st-cteam').onchange = () => saveSettings({ chatTeam: $('st-cteam').checked });
-  $('st-cfoe').onchange = () => saveSettings({ chatFoe: $('st-cfoe').checked });
-  $('st-voice').onchange = () => saveSettings({ voice: $('st-voice').checked });
-  $('st-vvol').oninput = () => saveSettings({ voiceVol: Number($('st-vvol').value) / 100 });
-  $('st-tb').onchange = () => { saveSettings({ trackBattle: $('st-tb').value }); };
-  $('st-tm').onchange = () => { saveSettings({ trackMenu: $('st-tm').value }); music.go('menu'); music.next(); };
-  $('st-dance').onchange = () => saveSettings({ dance: $('st-dance').checked });
-  $('st-coach').onchange = () => saveSettings({ coach: $('st-coach').checked });
-  $('st-perf').onchange = () => { saveSettings({ perf: $('st-perf').value }); setPerfMode($('st-perf').value); };
-  $('st-react').oninput = () => { const v = Number($('st-react').value); $('st-react-v').textContent = `${v} s`; saveSettings({ react: v }); };
-  body.querySelectorAll('[data-hud]').forEach((b) => { b.onclick = () => { saveSettings({ hud: Number(b.dataset.hud) }); sfx('click'); openSettings(); }; });
-  const ed = hudEditor($('st-hed'), s.hud);
-  $('st-hall').onchange = () => { setAllOpacity(s.hud, Number($('st-hall').value) / 100); ed.repaint(); };
-  $('st-hreset').onclick = () => { resetHud(s.hud); openSettings(); };
-  $('st-legal').onclick = openLegal;
-  $('st-teacher').onclick = openTeacher;
-  $('st-tpl').onclick = () => { if (!downloadText('omnimath-traduction.json', translationTemplate(), 'application/json')) dialog(`<pre class="code">${esc(translationTemplate())}</pre>`); };
-  $('st-reset').onclick = () => {
+  const blk = BLOCKS.find((b) => b.id === id);
+  const bodies = {
+    lang: `<label class="field">${esc(t('set.lang'))}<select id="st-lang">${LANGS.map(([k, n]) => `<option value="${k}" ${s.lang === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+      <button id="st-acc" class="ghost">${esc(t('m.acc'))}</button><button id="st-tpl" class="ghost">🌍 ${esc(t('set.template'))}</button>`,
+    sound: `${chk('st-sound', s.sound, 'set.sound')}${chk('st-vib', s.vibrate, 'set.vibrate')}${chk('st-music', s.music !== false, 'set.music')}
+      <label class="field">${esc(t('set.musicvol'))}<input type="range" id="st-mvol" min="0" max="100" step="5" value="${Math.round((s.musicVol ?? 0.6) * 100)}"></label>
+      ${chk('st-voice', s.voice !== false, 'set.voice')}
+      <label class="field">${esc(t('set.voicevol'))}<input type="range" id="st-vvol" min="0" max="100" step="5" value="${Math.round((s.voiceVol ?? 0.9) * 100)}"></label>
+      <label class="field">${esc(t('set.tb'))}<select id="st-tb"><option value="auto">${esc(t('set.auto'))}</option>${tracksOf('battle').map((x) => `<option value="${x.id}" ${s.trackBattle === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>
+      <label class="field">${esc(t('set.tm'))}<select id="st-tm"><option value="auto">${esc(t('set.auto'))}</option>${tracksOf('menu').map((x) => `<option value="${x.id}" ${s.trackMenu === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>`,
+    game: `${chk('st-cteam', s.chatTeam !== false, 'set.chatteam')}${chk('st-cfoe', s.chatFoe !== false, 'set.chatfoe')}${chk('st-dance', s.dance !== false, 'set.dance')}${chk('st-coach', s.coach !== false, 'set.coach')}
+      <label class="field">${esc(t('set.perf'))}<select id="st-perf">${['auto', 'high', 'low'].map((q) => `<option value="${q}" ${s.perf === q ? 'selected' : ''}>${esc(t('perf.' + q))}</option>`).join('')}</select></label>
+      <h3>${esc(t('set.react'))} : <b id="st-react-v">${s.react} s</b></h3>
+      <input type="range" id="st-react" min="0" max="10" step="1" value="${s.react}">
+      <p class="fine left">${esc(t('set.react.hint'))}</p>`,
+    hud: `<div class="hudsel">${Array.from({ length: HUD_COUNT }, (_, i) => `<button data-hud="${i + 1}" class="${s.hud === i + 1 ? 'sel' : ''}">${i + 1} · ${esc(t('hud.' + (i + 1)))}</button>`).join('')}</div>
+      <div id="st-hed"></div>
+      <label class="field">${esc(t('set.hud.all'))}<input type="range" id="st-hall" min="0" max="100" step="5" value="${Math.round(getLayout(s.hud).hand.o * 100)}"></label>
+      <button id="st-hreset" class="ghost">${esc(t('set.hud.reset'))}</button>`,
+    data: `<button id="st-legal" class="ghost">${esc(t('set.legal'))}</button><p class="fine left">${esc(t('set.shinote'))}</p><button id="st-reset" class="ghost danger">${esc(t('set.reset'))}</button>`,
+  };
+  const body = page(t(blk.k), bodies[id], 'menu');
+  $('page-back').onclick = openSettings;
+  const on = (i, ev, fn) => { const e = $(i); if (e) e[ev] = fn; };
+  on('st-lang', 'onchange', () => { saveSettings({ lang: $('st-lang').value }); setLang($('st-lang').value); document.dispatchEvent(new Event('omnimath:lang')); openBlock(id); });
+  on('st-acc', 'onclick', () => import('./auth.js').then((m) => m.openAccount()));
+  on('st-sound', 'onchange', () => { saveSettings({ sound: $('st-sound').checked }); sfx('click'); });
+  on('st-vib', 'onchange', () => saveSettings({ vibrate: $('st-vib').checked }));
+  on('st-music', 'onchange', () => { saveSettings({ music: $('st-music').checked }); music.refresh(); });
+  on('st-mvol', 'oninput', () => { saveSettings({ musicVol: Number($('st-mvol').value) / 100 }); music.refresh(); });
+  on('st-cteam', 'onchange', () => saveSettings({ chatTeam: $('st-cteam').checked }));
+  on('st-cfoe', 'onchange', () => saveSettings({ chatFoe: $('st-cfoe').checked }));
+  on('st-voice', 'onchange', () => saveSettings({ voice: $('st-voice').checked }));
+  on('st-vvol', 'oninput', () => saveSettings({ voiceVol: Number($('st-vvol').value) / 100 }));
+  on('st-tb', 'onchange', () => saveSettings({ trackBattle: $('st-tb').value }));
+  on('st-tm', 'onchange', () => { saveSettings({ trackMenu: $('st-tm').value }); music.go('menu'); music.next(); });
+  on('st-dance', 'onchange', () => saveSettings({ dance: $('st-dance').checked }));
+  on('st-coach', 'onchange', () => saveSettings({ coach: $('st-coach').checked }));
+  on('st-perf', 'onchange', () => { saveSettings({ perf: $('st-perf').value }); setPerfMode($('st-perf').value); });
+  on('st-react', 'oninput', () => { const v = Number($('st-react').value); $('st-react-v').textContent = `${v} s`; saveSettings({ react: v }); });
+  body.querySelectorAll('[data-hud]').forEach((b) => { b.onclick = () => { saveSettings({ hud: Number(b.dataset.hud) }); sfx('click'); openBlock('hud'); }; });
+  if (id === 'hud') {
+    const ed = hudEditor($('st-hed'), s.hud);
+    on('st-hall', 'onchange', () => { setAllOpacity(s.hud, Number($('st-hall').value) / 100); ed.repaint(); });
+    on('st-hreset', 'onclick', () => { resetHud(s.hud); openBlock('hud'); });
+  }
+  on('st-legal', 'onclick', openLegal);
+  on('st-tpl', 'onclick', () => { if (!downloadText('omnimath-traduction.json', translationTemplate(), 'application/json')) dialog(`<pre class="code">${esc(translationTemplate())}</pre>`); });
+  on('st-reset', 'onclick', () => {
     if (confirm(t('set.resetq'))) {
       for (const k of ['omnimath.progress', 'omnimath.stats', 'omnimath.codex', 'omnimath.history']) store.del(k);
-      openSettings();
+      openBlock('data');
     }
-  };
+  });
 }
 
 // ---------- Mode enseignant ----------

@@ -244,7 +244,7 @@ export function playBattle({ ci, team, role, ranked = null }) {
       else if (moving) P = poseOf('walk', { ph: (anim.ph + o.i * 0.2) % 1 });
       else if (st.combo >= 3) P = poseOf('dance', { ph: (now / 500) % 1, b: Math.floor(now / 500), style: DANCES[(st.kills >> 3) % DANCES.length] });
       else P = poseOf('idle', { t: now / 1000, seed: o.i });
-      drawRig(g, p.sx, p.sy, h, active ? (prof.color || '#93c5fd') : '#7c8aa5', P, { acc: o.i === 0 ? prof.acc : 'none', quality: 0, glow: casting ? 0.7 : 0, face: st.face });
+      drawRig(g, p.sx, p.sy, h, active ? (o.i === 0 ? prof.color || '#93c5fd' : prof.alliesLook[o.i - 1]?.color || prof.teamColor) : '#7c8aa5', P, { outfit: o.i === 0 ? prof.outfit : (prof.alliesLook[o.i - 1]?.outfit ?? {}), quality: 0, glow: casting ? 0.7 : 0, face: st.face });
       if (active && team) { g.fillStyle = '#fde047'; g.beginPath(); g.moveTo(p.sx, p.sy - h - 10); g.lineTo(p.sx - 6, p.sy - h - 20); g.lineTo(p.sx + 6, p.sy - h - 20); g.fill(); }
     }
     // portée + cône de visée (suit le stick droit)

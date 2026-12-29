@@ -100,10 +100,10 @@ function tick() {
   if (step >= 28 && (mode === 'menu' || mode === 'battle')) { const pf = mode === 'battle' ? settings().trackBattle : settings().trackMenu; if (!pf || pf === 'auto') startTrack(mode, nextT); }
   while (nextT < ctx.currentTime + 1.6) { nextT += bar(Math.max(nextT, ctx.currentTime + 0.05), step++, cur); }
 }
-let duckF = 1;
+let duckF = 1, lobbyF = 1;
 function applyVol() {
   if (!ctx) return;
-  const s = settings(), v = s.music === false || want === 'off' ? 0 : (s.musicVol ?? 0.6) * 0.32 * duckF;
+  const s = settings(), v = s.music === false || want === 'off' ? 0 : (s.musicVol ?? 0.6) * 0.32 * duckF * lobbyF;
   const t = ctx.currentTime;
   master.gain.cancelScheduledValues(t);
   master.gain.setValueAtTime(master.gain.value, t);
@@ -138,6 +138,7 @@ export const music = {
   },
   refresh() { applyVol(); },
   // baisse la musique pendant qu'une voix parle
+  lobby(on) { const f = on ? 1.35 : 1; if (f !== lobbyF) { lobbyF = f; applyVol(); } }, // le lobby est un peu plus fort
   duck(on) { duckF = on ? 0.35 : 1; applyVol(); },
   pause(on) { try { if (!ctx) return; on ? ctx.suspend() : ctx.resume(); } catch { /* ignoré */ } },
 };

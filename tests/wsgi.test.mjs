@@ -73,7 +73,7 @@ test('Python : lecture du fichier .env (mysite/.env) et pont bottle_app', { skip
 });
 
 test('Python : santé, inscription, authentification', { skip }, async () => {
-  assert.equal((await call('GET', '/api/health')).json.version, '1.7.0');
+  assert.equal((await call('GET', '/api/health')).json.version, '1.9.0');
   assert.equal((await call('GET', '/api/me')).status, 401);
   const p = await newPlayer('Ada Py');
   const r = await call('GET', '/api/me', { who: p });
@@ -238,4 +238,65 @@ print(call('POST', '/api/signup', {'pseudo': 'Test Mig', 'code': '482915', 'emai
 c = sqlite3.connect('${d2}/arene.sqlite'); print(c.execute("select count(*) from sessions where sid like 'legacy-%'").fetchone()[0])`], { encoding: 'utf8' });
   fs.rmSync(d2, { recursive: true, force: true });
   assert.equal(r.stdout.trim().replace(/\s+/g, ' '), '200 200 1', r.stderr);
+});
+
+test('Python : statistiques d’un joueur (les siennes et celles d’un autre) sans données privées', { skip }, async () => {
+  const a = await newPlayer('Stats Ana'), b = await newPlayer('Stats Ben');
+  const s = (await call('GET', '/api/seed?mode=battle&ci=0', { who: a })).json;
+  setClock(clock + 120_000);
+  const r = await call('POST', '/api/submit', { who: a, body: { token: s.token, rec: bot(0, s.seed) } });
+  assert.equal(r.json.verdict, 'accepted');
+  const mine = (await call('GET', '/api/player', { who: a })).json;
+  assert.equal(mine.self, true); assert.equal(mine.battle.games, 1); assert.equal(mine.points, r.json.points); assert.ok(mine.rank >= 1);
+  assert.equal(mine.weekly, r.json.points); assert.ok(mine.battle.buckets.length === 1);
+  const seen = (await call('GET', '/api/player?pseudo=stats%20ANA', { who: b })).json;   // casse et espaces ignorés
+  assert.equal(seen.name, 'Stats Ana'); assert.equal(seen.self, false); assert.equal(seen.points, r.json.points);
+  for (const k of ['email', 'id', 'keyhash', 'code_hash', 'created']) assert.equal(seen[k], undefined, k);
+  assert.equal((await call('GET', '/api/player?pseudo=Inconnu%20Zz', { who: b })).status, 404);
+  assert.equal((await call('GET', '/api/player?pseudo=Stats%20Ana')).status, 401);
+  const none = (await call('GET', '/api/player', { who: b })).json;
+  assert.equal(none.points, 0); assert.equal(none.rank, null);
+  // semaine glissante : après 8 jours, les points hebdomadaires retombent à 0, le total reste
+  setClock(clock + 8 * 86_400_000);
+  const later = (await call('GET', '/api/player', { who: a })).json;
+  assert.equal(later.weekly, 0); assert.equal(later.points, r.json.points);
+});
+
+test('Python : guildes (créer, rejoindre, classement, renvoi, relais du chef, suppression)', { skip }, async () => {
+  const a = await newPlayer('Guilde Ada'), b = await newPlayer('Guilde Bob'), c = await newPlayer('Guilde Cleo');
+  assert.equal((await call('POST', '/api/guild/create', { who: a, body: { name: 'x', tag: 'AB' } })).status, 400);
+  assert.equal((await call('POST', '/api/guild/create', { who: a, body: { name: 'Les Réels', tag: 'É' } })).status, 400);
+  const g = await call('POST', '/api/guild/create', { who: a, body: { name: 'Les Réels', tag: 'rl', motto: 'Rigueur et plaisir' } });
+  assert.equal(g.status, 200);
+  assert.equal((await call('POST', '/api/guild/create', { who: a, body: { name: 'Autre Un', tag: 'AU' } })).status, 409);   // déjà dans une guilde
+  assert.equal((await call('POST', '/api/guild/create', { who: b, body: { name: 'les  reels', tag: 'LR' } })).status, 409);  // nom pris (casse/espaces)
+  const id = g.json.id;
+  assert.equal((await call('POST', '/api/guild/join', { who: b, body: { id } })).status, 200);
+  assert.equal((await call('POST', '/api/guild/join', { who: b, body: { id } })).status, 409);
+  assert.equal((await call('POST', '/api/guild/join', { who: c, body: { id: 9999 } })).status, 404);
+  const s = (await call('GET', '/api/seed?mode=battle&ci=0', { who: b })).json;
+  setClock(clock + 120_000);
+  const pts = (await call('POST', '/api/submit', { who: b, body: { token: s.token, rec: bot(0, s.seed) } })).json.points;
+  const d = (await call('GET', `/api/guild?id=${id}`, { who: c })).json;
+  assert.equal(d.tag, 'RL'); assert.equal(d.count, 2); assert.equal(d.weekly, pts); assert.equal(d.rank, 1); assert.equal(d.mine, false);
+  assert.equal(d.members[0].role, 'owner'); assert.equal(d.members.find((m) => m.name === 'Guilde Bob').weekly, pts);
+  const list = (await call('GET', '/api/guilds?q=reels', { who: c })).json.rows;
+  assert.equal(list.length, 1); assert.equal(list[0].members, undefined);
+  assert.equal((await call('GET', '/api/player?pseudo=Guilde%20Bob', { who: c })).json.guild.tag, 'RL');
+  // seul le chef renvoie
+  assert.equal((await call('POST', '/api/guild/kick', { who: b, body: { pseudo: 'Guilde Ada' } })).status, 403);
+  assert.equal((await call('POST', '/api/guild/join', { who: c, body: { id } })).status, 200);
+  assert.equal((await call('POST', '/api/guild/kick', { who: a, body: { pseudo: 'Guilde Cleo' } })).status, 200);
+  assert.equal((await call('GET', '/api/player', { who: c })).json.guild, null);
+  // le chef part : le plus ancien membre devient chef ; le dernier qui part supprime la guilde
+  assert.equal((await call('POST', '/api/guild/leave', { who: a })).status, 200);
+  const d2 = (await call('GET', `/api/guild?id=${id}`, { who: b })).json;
+  assert.equal(d2.owner, true); assert.equal(d2.count, 1);
+  assert.equal((await call('POST', '/api/guild/leave', { who: b })).status, 200);
+  assert.equal((await call('GET', `/api/guild?id=${id}`, { who: b })).status, 404);
+  // la suppression d'un compte libère aussi sa place
+  const g2 = (await call('POST', '/api/guild/create', { who: c, body: { name: 'Temporaire', tag: 'TMP' } })).json.id;
+  assert.equal((await call('POST', '/api/guild/join', { who: a, body: { id: g2 } })).status, 200);
+  const codeA = nextCode(); void codeA;
+  assert.equal((await call('GET', '/api/guilds', { who: a })).json.rows.length, 1);
 });

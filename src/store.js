@@ -1,3 +1,4 @@
+import { sanitizeOutfit, accToOutfit } from './wardrobe.js';
 // Stockage local (localStorage) avec repli en mémoire : rien ne quitte l'appareil.
 const mem = {};
 export const store = {
@@ -26,8 +27,15 @@ export function discover(id) { const s = getCodex(); if (!s.has(id)) { s.add(id)
 export const getHistory = () => store.get('omnimath.history', []);
 export function pushHistory(entry) { store.set('omnimath.history', [entry, ...getHistory()].slice(0, 8)); }
 
-export const DEFAULT_PROFILE = { name: '', color: '#93c5fd', acc: 'none', pitch: 1, allies: ['', ''], teamColor: '#5ab0ff', teamName: '', cls: '3e' };
-export const getProfile = () => ({ ...DEFAULT_PROFILE, ...(settings().profile || {}), allies: [...(settings().profile?.allies ?? ['', ''])] });
+export const DEFAULT_PROFILE = { name: '', color: '#93c5fd', acc: 'none', outfit: {}, pitch: 1, allies: ['', ''], alliesLook: [{ color: '#5ab0ff', outfit: {} }, { color: '#5ab0ff', outfit: {} }], teamColor: '#5ab0ff', teamName: '', cls: '3e' };
+// Profil complet : migre l'ancien accessoire unique vers la tenue, garde 2 coéquipiers avec leur propre apparence
+export const getProfile = () => {
+  const raw = settings().profile || {};
+  const p = { ...DEFAULT_PROFILE, ...raw, allies: [...(raw.allies ?? ['', ''])] };
+  p.outfit = sanitizeOutfit(raw.outfit ?? accToOutfit(raw.acc));
+  p.alliesLook = [0, 1].map((i) => { const a = raw.alliesLook?.[i] ?? {}; return { color: a.color || raw.teamColor || DEFAULT_PROFILE.teamColor, outfit: sanitizeOutfit(a.outfit) }; });
+  return p;
+};
 
 export const getTeacher = () => store.get('omnimath.teacher', null);
 export const setTeacher = (v) => store.set('omnimath.teacher', v);

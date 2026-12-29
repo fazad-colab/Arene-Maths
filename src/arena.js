@@ -60,10 +60,10 @@ function stickFn(ctx, x, y, h, color, o = {}, quality = 1) {
 }
 
 // Aperçu d'un personnage (écran de personnalisation)
-export function stickPreview(canvas, color, acc, tsec = 0, dance = null) {
+export function stickPreview(canvas, color, acc, tsec = 0, dance = null, outfit = null) {
   const c = canvas.getContext('2d'); c.clearRect(0, 0, canvas.width, canvas.height);
   const bt = tsec * 2, pose = dance ? poseOf('dance', { ph: bt % 1, b: Math.floor(bt), style: dance }) : poseOf('idle', { t: tsec });
-  drawRig(c, canvas.width / 2, canvas.height * 0.92, canvas.height * 0.8, color, pose, { acc, quality: 0 });
+  drawRig(c, canvas.width / 2, canvas.height * 0.92, canvas.height * 0.8, color, pose, { acc, outfit, quality: 0 });
 }
 
 let perfMode = 'auto';
@@ -272,7 +272,7 @@ export function createArena(canvas, { onPick, look = () => ({}), beat = () => nu
       else pk = 'idle';
     }
     const pose = poseOf(pk, po);
-    drawRig(ctx, px, py, g.R * 0.66, lk.color ?? (foe ? '#fca5a5' : '#93c5fd'), pose, { alpha, shield, glow, white, acc: lk.acc, face: foe ? -1 : 1, quality, rot: 0 });
+    drawRig(ctx, px, py, g.R * 0.66, lk.color ?? (foe ? '#fca5a5' : '#93c5fd'), pose, { alpha, shield, glow, white, acc: lk.acc, outfit: lk.outfit, face: foe ? -1 : 1, quality, rot: 0 });
     label(f, g);
     const acting = st.curId === f.id || anim.get(f.id)?.kind === 'cast';
     if (acting) {

@@ -46,32 +46,33 @@
 
     <!-- ===== MENU ===== -->
     <section id="menu" class="screen">
-      <header class="brand">
-        <div class="logo">∑∫</div>
-        <h1 data-i18n="app.title">Arène Mathématique</h1>
-        <p class="sub" data-i18n="app.sub"></p>
-        <div id="m-rank"></div>
-      </header>
-      <div class="hub">
-        <button id="m-tuto" class="primary" data-i18n="m.tuto"></button>
-        <button id="m-camp" data-i18n="m.camp"></button>
-        <button id="m-free" data-i18n="m.free"></button>
-        <button id="m-battle" class="primary" data-i18n="m.battle"></button>
-        <button id="m-ranked" data-i18n="m.ranked"></button>
-        <button id="m-forge" data-i18n="m.forge"></button>
-        <button id="m-puz" data-i18n="m.puz"></button>
-        <button id="m-daily" data-i18n="m.daily"></button>
-        <button id="m-counter" data-i18n="m.counter"></button>
-        <button id="m-hist" class="ghost" data-i18n="m.hist"></button>
-        <button id="m-book" class="ghost" data-i18n="m.book"></button>
-        <button id="m-codex" class="ghost" data-i18n="m.codex"></button>
-        <button id="m-sheet" class="ghost" data-i18n="m.sheet"></button>
-        <button id="m-prof" data-i18n="m.prof"></button>
-        <button id="m-acc" class="ghost" data-i18n="m.acc"></button>
-        <button id="m-set" class="ghost" data-i18n="m.set"></button>
-        <button id="m-help" class="ghost" data-i18n="m.help"></button>
+      <canvas id="lb-world" aria-hidden="true"></canvas>
+      <canvas id="lb-hero" aria-label="stick"></canvas>
+      <div class="lb-top">
+        <div class="lb-brand"><span class="logo">∑∫</span><b data-i18n="app.title"></b><div id="m-rank"></div></div>
+        <div class="lb-tr"><button id="m-acc" class="lb-ico" aria-label="Compte">👤</button><button id="m-set" class="lb-ico" aria-label="Réglages">⚙️</button></div>
       </div>
-      <p class="fine" data-i18n="app.offline"></p>
+      <div class="lb-rail">
+        <button data-g="learn"><span>🎓</span><small data-i18n="lb.learn"></small></button>
+        <button data-g="know"><span>📚</span><small data-i18n="lb.know"></small></button>
+        <button data-g="more"><span>🎲</span><small data-i18n="lb.more"></small></button>
+        <button id="lb-forge"><span>🔨</span><small data-i18n="lb.forge"></small></button>
+      </div>
+      <div id="lb-bot" class="lb-bot">
+        <button id="lb-wd"><span>👕</span><small data-i18n="wd.title"></small></button>
+        <button id="lb-team"><span>👥</span><small data-i18n="lb.team"></small></button>
+        <div class="lb-play"><button id="lb-mode" class="lb-chip"></button><button id="lb-go" class="primary" data-i18n="lb.play"></button></div>
+        <button id="lb-stats"><span>📊</span><small data-i18n="lb.stats"></small></button>
+        <button id="lb-guild"><span>🛡</span><small data-i18n="gd.title"></small></button>
+      </div>
+      <div id="lb-bubble" class="lb-bubble"><span>🤖</span><p id="lb-tip"></p></div>
+      <div id="lb-wheel" class="lb-wheel hidden"></div>
+      <div id="lb-sheet" class="lb-sheet hidden"><div class="lb-card"><h3 id="lb-sh-t"></h3><div class="hub" id="lb-sh-b"></div><button id="lb-sh-x" class="ghost" data-i18n="common.close"></button></div></div>
+      <div class="lb-store hidden">
+        <button id="m-tuto" data-i18n="m.tuto"></button><button id="m-camp" data-i18n="m.camp"></button><button id="m-puz" data-i18n="m.puz"></button><button id="m-daily" data-i18n="m.daily"></button><button id="m-counter" data-i18n="m.counter"></button>
+        <button id="m-book" data-i18n="m.book"></button><button id="m-codex" data-i18n="m.codex"></button><button id="m-sheet" data-i18n="m.sheet"></button><button id="m-hist" data-i18n="m.hist"></button><button id="m-help" data-i18n="m.help"></button>
+        <button id="m-battle" data-i18n="m.battle"></button><button id="m-free" data-i18n="m.free"></button><button id="m-ranked" data-i18n="m.ranked"></button><button id="m-forge" data-i18n="m.forge"></button><button id="m-prof" data-i18n="m.prof"></button>
+      </div>
     </section>
 
     <!-- ===== CONNEXION / COMPTE ===== -->

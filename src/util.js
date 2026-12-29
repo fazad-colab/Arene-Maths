@@ -18,6 +18,7 @@ export function show(id) {
   for (const s of SCREENS) $(s).classList.toggle('hidden', s !== id);
   document.body.classList.toggle('ingame', id === 'game');
   if (id === 'menu') document.dispatchEvent(new Event('menu-shown'));
+  music.lobby?.(id === 'menu');
   music.go(id === 'game' || id === 'battle' ? 'battle' : 'menu');
   window.scrollTo(0, 0);
 }

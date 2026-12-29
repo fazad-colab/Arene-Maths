@@ -1,6 +1,6 @@
 # Mentions légales — Arène Mathématique
 
-*Application OmniMath · version 1.7.0 · en vigueur le 28 décembre 2026*
+*Application OmniMath · version 1.9.0 · en vigueur le 29 décembre 2026*
 
 ## 1. Licence : tous droits réservés
 
@@ -37,6 +37,7 @@ Ces composants restent soumis à leurs propres licences, dont les textes complet
 - **Enfants** : le jeu est conçu pour des élèves. On ne demande ni nom réel, ni photo, ni localisation, ni numéro de téléphone ; le pseudo peut être inventé. Si tu as moins de 15 ans, un parent ou un tuteur doit être d’accord (case à cocher à l’inscription).
 - **Effacer tes données** : Réglages → « Effacer ma progression », ou désinstalle l’application.
 - **Mode Classé** : si tu l’utilises, l’application envoie au serveur du Robot Chérif **uniquement**, en plus de ton compte : tes armes à certifier, et l’enregistrement de chaque partie classée que tu envoies (graine, suite de gestes, résultat annoncé) afin que le serveur la rejoue. Aucune localisation, aucun identifiant publicitaire. Le serveur conserve ces parties et ton pseudo tant que ton compte existe (pour le classement et la lutte contre la triche) ; le classement public n’affiche que le pseudo et les points. Pour supprimer ton compte, utilise « Mon compte » → « Supprimer mon compte ». L’hébergeur du serveur peut conserver des journaux techniques (adresse IP). Tant que tu n’es pas connecté, rien d’autre n’est envoyé ; ta progression, tes réglages et tes armes restent sur ton appareil.
+- **Statistiques et guildes** : les autres joueurs **connectés** peuvent voir ton **pseudo**, tes **points**, ton **rang**, le nombre de tes parties classées vérifiées et de tes victoires, ton **mois d’inscription** et ta **guilde**. Jamais ton e-mail ni ton code. Une guilde (nom, tag, devise, liste des pseudos de ses membres et leurs points) est visible par les joueurs connectés. Quitter la guilde, ou supprimer ton compte, te retire immédiatement de sa liste. Les noms de guildes et devises doivent rester respectueux ; le chef peut renvoyer un membre.
 - **Autres modes en ligne** (duels entre joueurs…) : cette politique sera mise à jour **avant** leur mise en service.
 
 ## 4. Conditions d’utilisation

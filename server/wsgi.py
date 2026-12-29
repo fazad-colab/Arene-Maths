@@ -5,7 +5,7 @@ import base64, hashlib, hmac as _hmac, json, os, re, secrets, smtplib, sqlite3, 
 from email.message import EmailMessage
 from urllib.parse import parse_qs
 
-VERSION = '1.7.0'
+VERSION = '1.9.0'
 CONSENT_VERSION = '2026-12'   # version des conditions acceptées à l'inscription
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -94,6 +94,9 @@ def _init(c):
       CREATE TABLE IF NOT EXISTS issued (tid TEXT PRIMARY KEY, player TEXT, mode TEXT, params TEXT, seed INTEGER, issued INTEGER, used INTEGER DEFAULT 0);
       CREATE TABLE IF NOT EXISTS games (id INTEGER PRIMARY KEY AUTOINCREMENT, player TEXT, mode TEXT, bucket TEXT, seed INTEGER, verdict TEXT, points INTEGER, result TEXT, flags TEXT, reasons TEXT, created INTEGER);
       CREATE INDEX IF NOT EXISTS games_board ON games(mode, bucket, verdict);
+      CREATE TABLE IF NOT EXISTS guilds (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, name_key TEXT NOT NULL UNIQUE, tag TEXT NOT NULL, motto TEXT DEFAULT '', owner TEXT, created INTEGER);
+      CREATE TABLE IF NOT EXISTS guild_members (player TEXT PRIMARY KEY, guild INTEGER NOT NULL, role TEXT NOT NULL DEFAULT 'member', joined INTEGER);
+      CREATE INDEX IF NOT EXISTS guild_members_g ON guild_members(guild);
     ''')
     have = {r[1] for r in c.execute('PRAGMA table_info(players)')}
     for col, typ in (('pseudo_key', 'TEXT'), ('code_hash', 'TEXT'), ('email', 'TEXT'), ('fails', 'INTEGER DEFAULT 0'), ('locked_until', 'INTEGER DEFAULT 0'),
@@ -436,6 +439,7 @@ def r_delete(x):
     if not ok:
         return err
     pid = x.player['id']
+    leave_guild(x.c, pid)
     for t in ('games', 'issued'):
         x.c.execute('DELETE FROM %s WHERE player = ?' % t, (pid,))
     x.c.execute('DELETE FROM sessions WHERE player = ?', (pid,))
@@ -579,6 +583,164 @@ def r_me(x):
     return 200, {'id': p['id'], 'name': p['name'], 'email': mask_email(p['email']), 'mail': mail_ready(), 'strikes': p['strikes'], 'banned': p['banned_until'] > NOW(), 'battle': mine('battle'), 'clash': mine('clash')}
 
 
+# ---- statistiques publiques et guildes (v1.9) ----
+WEEK_MS = 7 * 86_400_000
+GUILD_MAX = 30
+
+
+def points_by_player(c, since=0, mode=None):
+    """Points = somme, par (mode, catégorie), du meilleur score accepté (même règle que le classement)."""
+    q = "SELECT player, SUM(best) AS pts FROM (SELECT player, mode, bucket, MAX(points) AS best FROM games WHERE verdict = 'accepted' AND created >= ?%s GROUP BY player, mode, bucket) GROUP BY player"
+    if mode:
+        return {r['player']: r['pts'] for r in c.execute(q % ' AND mode = ?', (since, mode))}
+    return {r['player']: r['pts'] for r in c.execute(q % '', (since,))}
+
+
+def guild_of(c, pid):
+    return c.execute('SELECT g.id, g.name, g.tag, m.role FROM guild_members m JOIN guilds g ON g.id = m.guild WHERE m.player = ?', (pid,)).fetchone()
+
+
+def leave_guild(c, pid):
+    m = c.execute('SELECT guild, role FROM guild_members WHERE player = ?', (pid,)).fetchone()
+    if not m:
+        return
+    c.execute('DELETE FROM guild_members WHERE player = ?', (pid,))
+    rest = c.execute('SELECT player FROM guild_members WHERE guild = ? ORDER BY joined, player LIMIT 1', (m['guild'],)).fetchone()
+    if not rest:
+        c.execute('DELETE FROM guilds WHERE id = ?', (m['guild'],))
+    elif m['role'] == 'owner':
+        c.execute("UPDATE guild_members SET role = 'owner' WHERE player = ?", (rest['player'],))
+        c.execute('UPDATE guilds SET owner = ? WHERE id = ?', (rest['player'], m['guild']))
+    c.commit()
+
+
+def r_player(x):
+    raw = x.q.get('pseudo', [''])[0]
+    p = find_by_pseudo(x.c, raw) if raw else x.player
+    if not p:
+        return 404, {'error': 'Joueur introuvable.'}
+    pid = p['id']
+    out = {'name': p['name'], 'since': time.strftime('%Y-%m', time.gmtime((p['created'] or 0) / 1000)), 'self': pid == x.player['id']}
+    allp = points_by_player(x.c)
+    week = points_by_player(x.c, NOW() - WEEK_MS)
+    out['points'], out['weekly'] = allp.get(pid, 0), week.get(pid, 0)
+    out['rank'] = 1 + sum(1 for v in allp.values() if v > out['points']) if out['points'] else None
+    for m in ('battle', 'clash'):
+        pm = points_by_player(x.c, 0, m)
+        mine = pm.get(pid, 0)
+        rows = x.c.execute("SELECT bucket, MAX(points) AS best, COUNT(*) AS games FROM games WHERE player = ? AND mode = ? AND verdict = 'accepted' GROUP BY bucket ORDER BY bucket", (pid, m)).fetchall()
+        wins = 0
+        for r in x.c.execute("SELECT result FROM games WHERE player = ? AND mode = ? AND verdict = 'accepted'", (pid, m)):
+            try:
+                res = json.loads(r['result'])
+            except Exception:  # noqa: BLE001
+                continue
+            if (m == 'battle' and res.get('over') == 'win') or (m == 'clash' and res.get('winner') == 0):
+                wins += 1
+        out[m] = {'points': mine, 'rank': 1 + sum(1 for v in pm.values() if v > mine) if mine else None, 'games': sum(r['games'] for r in rows), 'wins': wins,
+                  'buckets': [{'bucket': r['bucket'], 'best': r['best'], 'games': r['games']} for r in rows]}
+    g = guild_of(x.c, pid)
+    out['guild'] = {'id': g['id'], 'name': g['name'], 'tag': g['tag'], 'role': g['role']} if g else None
+    return 200, out
+
+
+def _guild_row(c, gid, allp, week):
+    g = c.execute('SELECT * FROM guilds WHERE id = ?', (gid,)).fetchone()
+    mem = c.execute('SELECT m.player, m.role, m.joined, p.name FROM guild_members m JOIN players p ON p.id = m.player WHERE m.guild = ? ORDER BY m.role = \'owner\' DESC, m.joined', (gid,)).fetchall()
+    members = [{'name': r['name'], 'role': r['role'], 'weekly': week.get(r['player'], 0), 'points': allp.get(r['player'], 0)} for r in mem]
+    members.sort(key=lambda m: (m['role'] != 'owner', -m['weekly'], -m['points']))
+    return {'id': g['id'], 'name': g['name'], 'tag': g['tag'], 'motto': g['motto'] or '', 'count': len(members), 'max': GUILD_MAX,
+            'weekly': sum(m['weekly'] for m in members), 'points': sum(m['points'] for m in members), 'members': members}
+
+
+def r_guilds(x):
+    allp, week = points_by_player(x.c), points_by_player(x.c, NOW() - WEEK_MS)
+    q = pseudo_key(clean_name(x.q.get('q', [''])[0]))
+    rows = [_guild_row(x.c, r['id'], allp, week) for r in x.c.execute('SELECT id FROM guilds').fetchall()]
+    for r in rows:
+        r.pop('members')
+    if q:
+        rows = [r for r in rows if q in pseudo_key(r['name']) or q == r['tag'].lower()]
+    rows.sort(key=lambda r: (-r['weekly'], -r['points'], r['name']))
+    return 200, {'rows': [dict(r, rank=i + 1) for i, r in enumerate(rows[:40])]}
+
+
+def r_guild(x):
+    try:
+        gid = int(x.q.get('id', [''])[0])
+    except ValueError:
+        return 400, {'error': 'Guilde invalide.'}
+    if not x.c.execute('SELECT 1 FROM guilds WHERE id = ?', (gid,)).fetchone():
+        return 404, {'error': 'Guilde introuvable.'}
+    allp, week = points_by_player(x.c), points_by_player(x.c, NOW() - WEEK_MS)
+    row = _guild_row(x.c, gid, allp, week)
+    ranks = sorted(((_guild_row(x.c, r['id'], allp, week)) for r in x.c.execute('SELECT id FROM guilds').fetchall()), key=lambda r: (-r['weekly'], -r['points'], r['name']))
+    row['rank'] = 1 + [r['id'] for r in ranks].index(gid)
+    mine = guild_of(x.c, x.player['id'])
+    row['mine'] = bool(mine and mine['id'] == gid)
+    row['owner'] = bool(mine and mine['id'] == gid and mine['role'] == 'owner')
+    return 200, row
+
+
+def r_guild_create(x):
+    pid = x.player['id']
+    if guild_of(x.c, pid):
+        return 409, {'error': 'Tu es déjà dans une guilde : quitte-la d’abord.'}
+    if limited('gc:' + pid, 3, 86_400_000):
+        return 429, {'error': 'Trop de créations de guildes aujourd’hui.'}
+    name = re.sub(r' +', ' ', ''.join(ch for ch in unicodedata.normalize('NFC', str(x.body.get('name') or '')) if ch.isalnum() or ch in ' _-').strip())[:20]
+    k = pseudo_key(name)
+    if len(name) < 3 or len(k) < 3:
+        return 400, {'error': 'Nom de guilde trop court (3 à 20 caractères).'}
+    if k in RESERVED:
+        return 400, {'error': 'Ce nom est réservé.'}
+    tag = ''.join(ch for ch in str(x.body.get('tag') or '') if ch.isalnum() and ch.isascii()).upper()
+    if not 2 <= len(tag) <= 4:
+        return 400, {'error': 'Le tag fait 2 à 4 lettres ou chiffres (sans accents).'}
+    motto = ''.join(ch for ch in unicodedata.normalize('NFC', str(x.body.get('motto') or '')) if ch.isprintable())[:60].strip()
+    try:
+        cur = x.c.execute('INSERT INTO guilds (name, name_key, tag, motto, owner, created) VALUES (?,?,?,?,?,?)', (name, k, tag, motto, pid, NOW()))
+    except sqlite3.IntegrityError:
+        return 409, {'error': 'Ce nom de guilde est déjà pris.'}
+    x.c.execute("INSERT INTO guild_members (player, guild, role, joined) VALUES (?,?,'owner',?)", (pid, cur.lastrowid, NOW()))
+    x.c.commit()
+    return 200, {'ok': True, 'id': cur.lastrowid}
+
+
+def r_guild_join(x):
+    pid = x.player['id']
+    try:
+        gid = int(x.body.get('id'))
+    except (TypeError, ValueError):
+        return 400, {'error': 'Guilde invalide.'}
+    if guild_of(x.c, pid):
+        return 409, {'error': 'Tu es déjà dans une guilde : quitte-la d’abord.'}
+    if not x.c.execute('SELECT 1 FROM guilds WHERE id = ?', (gid,)).fetchone():
+        return 404, {'error': 'Guilde introuvable.'}
+    if x.c.execute('SELECT COUNT(*) FROM guild_members WHERE guild = ?', (gid,)).fetchone()[0] >= GUILD_MAX:
+        return 409, {'error': 'Cette guilde est pleine (%d membres).' % GUILD_MAX}
+    x.c.execute("INSERT INTO guild_members (player, guild, role, joined) VALUES (?,?,'member',?)", (pid, gid, NOW()))
+    x.c.commit()
+    return 200, {'ok': True}
+
+
+def r_guild_leave(x):
+    leave_guild(x.c, x.player['id'])
+    return 200, {'ok': True}
+
+
+def r_guild_kick(x):
+    me = guild_of(x.c, x.player['id'])
+    if not me or me['role'] != 'owner':
+        return 403, {'error': 'Seul le chef de la guilde peut renvoyer un membre.'}
+    t = find_by_pseudo(x.c, x.body.get('pseudo'))
+    if not t or t['id'] == x.player['id']:
+        return 400, {'error': 'Membre invalide.'}
+    cur = x.c.execute('DELETE FROM guild_members WHERE player = ? AND guild = ?', (t['id'], me['id']))
+    x.c.commit()
+    return (200, {'ok': True}) if cur.rowcount else (404, {'error': 'Ce joueur n’est pas dans ta guilde.'})
+
+
 def _admin(x):
     return bool(ADMIN_KEY) and safe_eq(x.env.get('HTTP_X_ADMIN', ''), ADMIN_KEY)
 
@@ -610,6 +772,8 @@ ROUTES = {
     'POST /api/account/delete': r_delete, 'POST /api/admin/reset': r_admin_reset, 'POST /api/certify': r_certify,
     'GET /api/seed': r_seed, 'POST /api/submit': r_submit, 'GET /api/leaderboard': r_board, 'GET /api/me': r_me,
     'GET /api/admin/review': r_review, 'POST /api/admin/decide': r_decide,
+    'GET /api/player': r_player, 'GET /api/guilds': r_guilds, 'GET /api/guild': r_guild, 'POST /api/guild/create': r_guild_create,
+    'POST /api/guild/join': r_guild_join, 'POST /api/guild/leave': r_guild_leave, 'POST /api/guild/kick': r_guild_kick,
 }
 PUBLIC = {'GET /api/health', 'POST /api/signup', 'POST /api/login', 'POST /api/recover/request', 'POST /api/recover/confirm', 'GET /api/leaderboard', 'GET /api/admin/review', 'POST /api/admin/decide', 'POST /api/admin/reset'}
 

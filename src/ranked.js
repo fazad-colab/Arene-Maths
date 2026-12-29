@@ -54,3 +54,11 @@ export const issueSeed = (mode, params) => call('GET', `/api/seed?mode=${mode}&$
 export const submit = (token, rec) => call('POST', '/api/submit', { body: { token, rec }, timeout: 40000 });
 export const leaderboard = (mode, bucket) => call('GET', `/api/leaderboard?mode=${mode}${bucket ? '&bucket=' + bucket : ''}`, { auth: false });
 export const certify = (weapon) => call('POST', '/api/certify', { body: { weapon } });
+// Statistiques publiques et guildes (v1.9) : tout passe par le serveur, réservé aux joueurs connectés
+export const player = (pseudo) => call('GET', '/api/player' + (pseudo ? '?pseudo=' + encodeURIComponent(pseudo) : ''));
+export const guilds = (q) => call('GET', '/api/guilds' + (q ? '?q=' + encodeURIComponent(q) : ''));
+export const guild = (id) => call('GET', '/api/guild?id=' + encodeURIComponent(id));
+export const guildCreate = (name, tag, motto) => call('POST', '/api/guild/create', { body: { name, tag, motto } });
+export const guildJoin = (id) => call('POST', '/api/guild/join', { body: { id } });
+export const guildLeave = () => call('POST', '/api/guild/leave', { body: {} });
+export const guildKick = (pseudo) => call('POST', '/api/guild/kick', { body: { pseudo } });

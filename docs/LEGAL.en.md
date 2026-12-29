@@ -1,6 +1,6 @@
 # Legal notices — Mathematical Arena
 
-*OmniMath app · version 1.7.0 · effective December 28, 2026*
+*OmniMath app · version 1.9.0 · effective December 29, 2026*
 
 ## 1. License: all rights reserved
 
@@ -37,6 +37,7 @@ These components remain under their own licenses, whose full texts are available
 - **Children**: the game is designed for students. We ask for no real name, photo, location or phone number; the nickname can be made up. If you are under 15, a parent or guardian must agree (checkbox at sign-up).
 - **Erase your data**: Settings → “Erase my progress”, or uninstall the app.
 - **Ranked mode (optional, needs a server)**: if you use it, the app sends to the Robot Chérif server **only**, on top of your account: the weapons you want certified, and the record of each ranked match you submit (seed, sequence of moves, announced result) so the server can replay it. No e-mail, no location, no advertising id. The server keeps these matches and your nickname as long as your account exists (for the ranking and anti-cheat); the public ranking shows only the nickname and points. To delete your account, use “Forget this account” in the app, then request data erasure through the contact page below. The server host may keep technical logs (IP address). As long as Ranked mode is not used, nothing is sent.
+- **Statistics and guilds**: other **signed-in** players can see your **nickname**, **points**, **rank**, your number of verified ranked games and wins, your **sign-up month** and your **guild**. Never your e-mail or code. A guild (name, tag, motto, list of its members’ nicknames and their points) is visible to signed-in players. Leaving the guild, or deleting your account, removes you from its list immediately. Guild names and mottos must stay respectful; the leader can remove a member.
 - **Other online modes** (player-versus-player duels…): this policy will be updated **before** they go live.
 
 ## 4. Terms of use

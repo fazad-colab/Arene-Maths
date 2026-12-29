@@ -7,6 +7,7 @@ import { contains } from './engine/intervals.js';
 import { DANCES } from './rig.js';
 import { createArena, EMOTES, snapToDomain, setPerfMode } from './arena.js';
 import { openProfile } from './screens/profile.js';
+import { initLobby } from './lobby.js';
 import { parse } from './engine/parser.js';
 import { explainMove } from './engine/explain.js';
 import { chooseMove, makeRng, aiPosition } from './ai.js';
@@ -194,6 +195,7 @@ function openSetup() {
 }
 
 function initMenu() {
+  initLobby();
   const rk = () => { try { $('m-rank').innerHTML = rankBanner(); } catch { /* ignoré */ } };
   document.addEventListener('menu-shown', rk); rk();
   $('m-tuto').onclick = () => openTuto(true);
@@ -730,7 +732,7 @@ function moveHuman(x) {
 
 function boot() {
   initLang();
-  arena = createArena($('arena'), { onPick: moveHuman, beat: () => (settings().dance === false ? null : music.beat()), look: (f) => { const p = getProfile(); return f.id === HUMAN ? { color: p.color, acc: p.acc } : f.team === 0 ? { color: p.teamColor } : {}; } });
+  arena = createArena($('arena'), { onPick: moveHuman, beat: () => (settings().dance === false ? null : music.beat()), look: (f) => { const p = getProfile(); if (f.id === HUMAN) return { color: p.color, outfit: p.outfit }; if (f.team !== 0) return {}; const i = Math.max(0, G.fighters.filter((x) => x.team === 0 && x.id !== HUMAN).findIndex((x) => x.id === f.id)); const a = p.alliesLook[i] ?? {}; return { color: a.color || p.teamColor, outfit: a.outfit }; } });
   window.__arena = arena;
   setPerfMode(settings().perf ?? 'auto'); coachOn = settings().coach !== false;
   $('pos').oninput = () => moveHuman(Xu(Number($('pos').value) / 100));
