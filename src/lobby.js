@@ -28,8 +28,8 @@ export const TIPS = 8;
 
 // ---- Monde : ciel, étoiles, courbes, immeubles à équations, sol trigonométrique ----
 const EQS = ['x²+1', 'eˣ', 'ln x', '∫f', 'Σ', 'π', 'sin', '√x', 'f⁻¹', 'lim', 'i²', '∞'];
-function drawWorld(c, W, H, tm, duelState) {
-  const g = c.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#070b1c'); g.addColorStop(0.55, '#16204a'); g.addColorStop(1, '#2a1f4f');
+export function drawWorld(c, W, H, tm, duelState, theme = ['#070b1c', '#16204a', '#2a1f4f']) {
+  const g = c.createLinearGradient(0, 0, 0, H); g.addColorStop(0, theme[0]); g.addColorStop(0.55, theme[1]); g.addColorStop(1, theme[2]);
   c.fillStyle = g; c.fillRect(0, 0, W, H);
   const gy = H * 0.68;
   for (let i = 0; i < 55; i++) { const x = (i * 97.3) % W, y = ((i * 61.7) % (gy * 0.7)); c.globalAlpha = 0.35 + 0.35 * Math.sin(tm * 1.4 + i); c.fillStyle = '#cfe0ff'; c.fillRect(x, y, 1.6, 1.6); }
@@ -81,8 +81,8 @@ function drawDuel(c, d, W, gy, tm) {
 }
 
 // ---- Acteurs : moi au centre (grand), coéquipiers de chaque côté (plus petits) ----
-function newActor() { return { next: 4 + Math.random() * 6, mv: null, em: null }; }
-function actorPose(a, tm) {
+export function newActor() { return { next: 4 + Math.random() * 6, mv: null, em: null }; }
+export function actorPose(a, tm) {
   if (a.em && tm > a.em.until) a.em = null;
   if (!a.em && a.mv && tm > a.mv.until) a.mv = null;
   if (!a.em && !a.mv && tm > a.next) { // mouvement volontaire à intervalle régulier
@@ -173,10 +173,14 @@ export function initLobby() {
   import('./screens/profile.js').then((m) => { $('lb-wd').onclick = () => m.openWardrobe(0); });
 
   // ---- mode + JOUER ----
-  const MODES = [['m-battle', 'm.battle'], ['m-free', 'm.free'], ['m-ranked', 'm.ranked']];
-  const modeLabel = () => { const i = settings().lobbyMode ?? 0; $('lb-mode').textContent = t(MODES[i % 3][1]) + ' ▾'; };
-  $('lb-mode').onclick = () => { saveSettings({ lobbyMode: ((settings().lobbyMode ?? 0) + 1) % 3 }); sfx('click'); modeLabel(); };
-  $('lb-go').onclick = () => { sfx('click'); closeWheel(); $(MODES[(settings().lobbyMode ?? 0) % 3][0]).click(); };
+  // Chaque mode classé a son propre salon (monde, équipe, boutons) : « rb » = Classé Battle, « rc » = Classé Clash
+  const MODES = [['m-battle', 'm.battle'], ['m-free', 'm.free'], ['rb', 'm.rankedB'], ['rc', 'm.rankedC']];
+  const modeLabel = () => { const i = settings().lobbyMode ?? 0; $('lb-mode').textContent = t(MODES[i % 4][1]) + ' ▾'; };
+  $('lb-mode').onclick = () => { saveSettings({ lobbyMode: ((settings().lobbyMode ?? 0) + 1) % 4 }); sfx('click'); modeLabel(); };
+  $('lb-go').onclick = () => {
+    sfx('click'); closeWheel(); const id = MODES[(settings().lobbyMode ?? 0) % 4][0];
+    if (id.startsWith('m-')) $(id).click(); else document.dispatchEvent(new CustomEvent('omnimath:ranked', { detail: id === 'rb' ? 'battle' : 'clash' }));
+  };
   document.addEventListener('omnimath:lang', modeLabel);
 
   const start = () => { resize(); modeLabel(); if (!raf) raf = requestAnimationFrame(frame); };

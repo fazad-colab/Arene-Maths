@@ -9,6 +9,7 @@ import { PUZZLES } from '../engine/puzzles.js';
 import { CLASSES } from '../classes.js';
 import { stickPreview } from '../arena.js';
 import { gate } from './auth.js';
+import { sanitizeOutfit } from '../wardrobe.js';
 
 const errMsg = (e) => ({ INSECURE: t('rk.badurl'), NO_SERVER: t('rk.err.nosrv'), OFFLINE: t('rk.err.offline'), TIMEOUT: t('rk.err.timeout') }[e.message] ?? e.message);
 const HUES = ['#93c5fd', '#fca5a5', '#86efac', '#fde68a', '#c4b5fd', '#f9a8d4', '#fdba74', '#e2e8f0'];
@@ -21,12 +22,17 @@ const bucketName = (m, b) => {
 const tile = (ico, v, k) => `<div class="stt"><span>${ico}</span><b>${esc(v)}</b><small>${esc(t(k))}</small></div>`;
 const pct = (w, g) => (g ? Math.round((100 * w) / g) + ' %' : '—');
 
-function preview(id, name, self) {
+// Apparence réelle du joueur (synchronisée avec le serveur) ; moi : l'apparence locale ; sinon, une couleur tirée du pseudo
+export const lookFor = (name, self, look) => {
+  if (self) { const p = getProfile(); return { color: p.color, outfit: p.outfit }; }
+  return look ? { color: look.color, outfit: sanitizeOutfit(look.outfit) } : { color: colorOf(name), outfit: null };
+};
+export function preview(id, name, self, look = null) {
   const cv = $(id); if (!cv) return;
-  const p = getProfile(), t0 = performance.now();
+  const lk = lookFor(name, self, look), t0 = performance.now();
   const iv = setInterval(() => {
     if (!cv.isConnected) { clearInterval(iv); return; }
-    stickPreview(cv, self ? p.color : colorOf(name), 'none', (performance.now() - t0) / 1000, null, self ? p.outfit : null);
+    stickPreview(cv, lk.color, 'none', (performance.now() - t0) / 1000, null, lk.outfit);
   }, 60);
 }
 
@@ -57,12 +63,16 @@ export async function openStats(pseudo = null) {
   body.innerHTML = `${search}
     <div class="st-head"><canvas id="st-cv" width="90" height="112"></canvas><div><h2>${esc(d.name)}</h2>
       ${d.guild ? `<button class="chip" id="st-guild">🛡 [${esc(d.guild.tag)}] ${esc(d.guild.name)}</button>` : `<small>${esc(t('st.noguild'))}</small>`}
-      <small>${esc(t('st.since', { d: d.since }))}</small></div></div>
+      <small>${esc(t('st.since', { d: d.since }))}</small>
+      <small class="st-uid">#${esc(d.uid ?? '')}</small>${d.self ? '' : `<div class="row"><button id="st-fr" class="ghost">＋ ${esc(t('fr.add'))}</button><button id="st-gi" class="ghost">🛡 ${esc(t('fr.inv.guild'))}</button></div><small id="st-fm"></small>`}</div></div>
     <div class="stt-g">${tile('★', d.points, 'st.points')}${tile('📅', d.weekly, 'st.week')}${tile('🏆', d.rank ? '#' + d.rank : '—', 'st.rank')}${tile('✔', `${wins}/${games}`, 'st.wins')}</div>
     ${mode('battle', 'rk.battle')}${mode('clash', 'rk.clash')}
+    <h3>${esc(t('st.duel'))}</h3><div class="stt-g">${tile('⚔', d.duel.v1.rating, 'st.duel1')}${tile('🎮', d.duel.v1.games ? `${d.duel.v1.wins}/${d.duel.v1.games}` : '—', 'st.wins')}${tile('🤝', d.duel.v2.rating, 'st.duel2')}${tile('🎮', d.duel.v2.games ? `${d.duel.v2.wins}/${d.duel.v2.games}` : '—', 'st.wins')}</div>
     ${d.self ? learningHTML() : ''}<p class="fine left">${esc(t('st.note'))}</p>`;
-  wire(); preview('st-cv', d.name, d.self);
+  wire(); preview('st-cv', d.name, d.self, d.look);
   if (d.guild) $('st-guild').onclick = () => openGuild(d.guild.id);
+  const inv = (kind, id) => { if (!$(id)) return; $(id).onclick = async () => { try { await RK.invite(kind, d.uid); $('st-fm').textContent = t(kind === 'friend' ? 'fr.requested' : 'fr.sent.guild', { n: d.name }); } catch (e) { $('st-fm').textContent = errMsg(e); } }; };
+  inv('friend', 'st-fr'); inv('guild', 'st-gi');
 }
 
 export async function openGuild(id = null) {
@@ -100,12 +110,13 @@ function guildForm(body) {
 
 function guildView(body, g) {
   $('page-back').onclick = () => (g.mine ? import('../util.js').then((u) => u.show('menu')) : guildList(body, ''));
-  const who = (m) => `<button class="gd-m" data-n="${esc(m.name)}"><span>${m.role === 'owner' ? '👑' : '•'} ${esc(m.name)}</span><small>📅 ${m.weekly} · ★ ${m.points}</small>${g.owner && m.role !== 'owner' ? `<i class="gd-k" data-k="${esc(m.name)}" title="${esc(t('gd.kick'))}">✕</i>` : ''}</button>`;
+  const who = (m) => `<button class="gd-m" data-n="${esc(m.name)}"><canvas class="gd-av" width="30" height="38" data-n="${esc(m.name)}"></canvas><span>${m.role === 'owner' ? '👑' : '•'} ${esc(m.name)}</span><small>📅 ${m.weekly} · ★ ${m.points}</small>${g.owner && m.role !== 'owner' ? `<i class="gd-k" data-k="${esc(m.name)}" title="${esc(t('gd.kick'))}">✕</i>` : ''}</button>`;
   body.innerHTML = `<div class="gd-head"><h2>[${esc(g.tag)}] ${esc(g.name)}</h2>${g.motto ? `<p class="fine left">« ${esc(g.motto)} »</p>` : ''}</div>
     <div class="stt-g">${tile('🏅', '#' + g.rank, 'gd.rank')}${tile('📅', g.weekly, 'gd.weekly')}${tile('★', g.points, 'st.points')}${tile('👥', `${g.count}/${g.max}`, 'gd.members')}</div>
     <p class="fine left">${esc(t('gd.rule'))}</p>
     <div class="gd-list">${g.members.map(who).join('')}</div>
     <div class="row">${g.mine ? `<button id="gd-leave" class="ghost danger">${esc(t('gd.leave'))}</button>` : `<button id="gd-join" class="primary">${esc(t('gd.join'))}</button>`}</div><div id="gd-msg" class="fine left"></div>`;
+  body.querySelectorAll('canvas.gd-av').forEach((cv) => { const m = g.members.find((x) => x.name === cv.dataset.n); if (!m) return; const lk = lookFor(m.name, false, m.look); stickPreview(cv, lk.color, 'none', 0, null, lk.outfit); });
   body.querySelectorAll('.gd-m').forEach((b) => { b.onclick = (e) => { if (e.target.closest('.gd-k')) return; openStats(b.dataset.n); }; });
   body.querySelectorAll('.gd-k').forEach((k) => { k.onclick = async () => { if (!confirm(t('gd.kickq', { n: k.dataset.k }))) return; try { await RK.guildKick(k.dataset.k); openGuild(g.id); } catch (e) { $('gd-msg').textContent = errMsg(e); } }; });
   if ($('gd-leave')) $('gd-leave').onclick = async () => { if (!confirm(t('gd.leaveq'))) return; try { await RK.guildLeave(); openGuild(); } catch (e) { $('gd-msg').textContent = errMsg(e); } };

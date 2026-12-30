@@ -1,6 +1,7 @@
 // Client du serveur de l'Arène : comptes (pseudo + code secret + e-mail de récupération), graines signées, certification des armes, parties classées, classements.
 // Ce qui est envoyé au serveur est listé dans docs/LEGAL.fr.md. La session (identifiant + clé) reste sur l'appareil : le jeu fonctionne ensuite hors ligne.
 import { RANKED_URL } from './config.js';
+import { getProfile } from './store.js';
 
 const KEY = 'omnimath.rk';
 const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) ?? {}; } catch { return {}; } };
@@ -25,7 +26,7 @@ async function call(method, path, { body, auth = true, timeout = 15000 } = {}) {
     const r = await fetch(st.url + path, { method, headers: h, body: body ? JSON.stringify(body) : undefined, signal: ctl.signal });
     let j = {}; try { j = await r.json(); } catch { /* corps vide */ }
     if (!r.ok) {
-      const e = new Error(j.error || 'HTTP ' + r.status); e.status = r.status;
+      const e = new Error(j.error || 'HTTP ' + r.status); e.status = r.status; e.data = j;
       if (r.status === 401 && auth && st.id) { clearSession(); document.dispatchEvent(new Event('omnimath:auth')); }   // session expirée ou supprimée : retour à la connexion
       throw e;
     }
@@ -38,7 +39,7 @@ async function call(method, path, { body, auth = true, timeout = 15000 } = {}) {
 }
 
 export const health = () => call('GET', '/api/health', { auth: false, timeout: 8000 });
-const startSession = (r) => { save({ ...load(), id: r.id, key: r.key, name: r.name }); return rkState(); };
+const startSession = (r) => { save({ ...load(), id: r.id, key: r.key, name: r.name, lookSent: null }); try { document.dispatchEvent(new Event('omnimath:signed')); } catch { /* hors navigateur */ } return rkState(); };
 export const signup = async ({ pseudo, code, email }) => startSession(await call('POST', '/api/signup', { auth: false, body: { pseudo, code, email, consent: CONSENT } }));
 export const login = async (pseudo, code) => startSession(await call('POST', '/api/login', { auth: false, body: { pseudo, code } }));
 export async function logout() { try { await call('POST', '/api/logout', { timeout: 6000 }); } catch { /* hors ligne : on oublie quand même la session locale */ } clearSession(); }
@@ -62,3 +63,42 @@ export const guildCreate = (name, tag, motto) => call('POST', '/api/guild/create
 export const guildJoin = (id) => call('POST', '/api/guild/join', { body: { id } });
 export const guildLeave = () => call('POST', '/api/guild/leave', { body: {} });
 export const guildKick = (pseudo) => call('POST', '/api/guild/kick', { body: { pseudo } });
+
+// Avatar synchronisé (v2.0) : seulement la couleur et la tenue (jamais le nom réel ni rien de privé). Envoyé quand il change, une fois la session ouverte.
+const lookNow = () => { const p = getProfile(); return { color: p.color, outfit: p.outfit }; };
+export const sendLook = (look) => call('POST', '/api/look', { body: look });
+let lookTimer = 0;
+export function syncLook(force = false) {
+  clearTimeout(lookTimer);
+  lookTimer = setTimeout(async () => {
+    if (!loggedIn()) return;
+    const l = lookNow(), h = JSON.stringify(l), s = load();
+    if (!force && s.lookSent === h) return;
+    try { await sendLook(l); save({ ...load(), lookSent: h }); } catch { /* hors ligne : on réessaie au prochain changement ou à la prochaine connexion */ }
+  }, force ? 50 : 1500);
+}
+try { document.addEventListener('omnimath:look', () => syncLook()); document.addEventListener('omnimath:signed', () => syncLook(true)); } catch { /* hors navigateur */ }
+
+// Salles en ligne (v2.0)
+export const roomCreate = (o) => call('POST', '/api/room/create', { body: o });
+export const roomJoin = (o) => call('POST', '/api/room/join', { body: o });
+export const roomSeat = (id, slot) => call('POST', '/api/room/seat', { body: { id, slot } });
+export const roomMine = () => call('GET', '/api/room/mine');
+export const roomLeave = () => call('POST', '/api/room/leave', { body: {}, timeout: 6000 });
+export const roomStart = (id) => call('POST', '/api/room/start', { body: { id } });
+export const roomList = (kind, size) => call('GET', `/api/rooms?kind=${kind}&size=${size}`);
+export const roomGet = (id, since = 0) => call('GET', `/api/room?id=${id}&since=${since}`, { timeout: 9000 });
+export const roomMove = (id, evs, since) => call('POST', '/api/room/move', { body: { id, evs, since }, timeout: 12000 });
+export const matchJoin = (o) => call('POST', '/api/match/join', { body: o });
+export const matchLeave = () => call('POST', '/api/match/leave', { body: {}, timeout: 6000 });
+export const matchPoll = () => call('GET', '/api/match', { timeout: 9000 });
+export const roomBot = (id, o) => call('POST', '/api/room/bot', { body: { id, ...o } });
+export const roomPublic = (id, on) => call('POST', '/api/room/public', { body: { id, public: !!on } });
+export const roomSeed = (id) => call('POST', '/api/room/seed', { body: { id } });
+
+// Identité, amis et invitations (v2.1)
+export const social = () => call('GET', '/api/social', { timeout: 9000 });
+export const findPlayers = (q) => call('GET', '/api/find?q=' + encodeURIComponent(q));
+export const invite = (kind, uid) => call('POST', '/api/invite', { body: { kind, uid } });
+export const inviteAnswer = (id, accept) => call('POST', '/api/invite/answer', { body: { id, accept } });
+export const friendRemove = (uid) => call('POST', '/api/friend/remove', { body: { uid } });

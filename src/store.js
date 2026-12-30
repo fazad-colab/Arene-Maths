@@ -10,7 +10,7 @@ export const store = {
 };
 
 export const settings = () => ({ lang: 'fr', sound: true, vibrate: true, react: 4, hud: 1, huds: {}, music: true, musicVol: 0.6, perf: 'auto', profile: null, trackBattle: 'auto', trackMenu: 'auto', coach: true, dance: true, chatTeam: true, chatFoe: true, voice: true, voiceVol: 0.9, ...store.get('omnimath.settings', {}) });
-export const saveSettings = (patch) => store.set('omnimath.settings', { ...settings(), ...patch });
+export const saveSettings = (patch) => { store.set('omnimath.settings', { ...settings(), ...patch }); if (patch && 'profile' in patch) { try { document.dispatchEvent(new Event('omnimath:look')); } catch { /* hors navigateur */ } } };
 
 export const progress = () => {
   const p = store.get('omnimath.progress', {});

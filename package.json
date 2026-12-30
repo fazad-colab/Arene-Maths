@@ -1,6 +1,6 @@
 {
   "name": "omnimath-arene",
-  "version": "1.9.0",
+  "version": "2.2.0",
   "private": true,
   "type": "module",
   "description": "Arène Mathématique — OmniMath. Jeu tactique où chaque coup obéit à une loi mathématique.",

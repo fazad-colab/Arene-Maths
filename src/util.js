@@ -13,12 +13,14 @@ export const T = (s) => {
   return `<code>${esc(s)}</code>`;
 };
 
-const SCREENS = ['menu', 'setup', 'game', 'end', 'page', 'battle', 'auth'];
+const SCREENS = ['menu', 'setup', 'game', 'end', 'page', 'battle', 'auth', 'salon'];
 export function show(id) {
   for (const s of SCREENS) $(s).classList.toggle('hidden', s !== id);
   document.body.classList.toggle('ingame', id === 'game');
   if (id === 'menu') document.dispatchEvent(new Event('menu-shown'));
-  music.lobby?.(id === 'menu');
+  document.body.dataset.screen = id;
+  document.dispatchEvent(new CustomEvent('omnimath:screen', { detail: id }));
+  music.lobby?.(id === 'menu' || id === 'salon');
   music.go(id === 'game' || id === 'battle' ? 'battle' : 'menu');
   window.scrollTo(0, 0);
 }

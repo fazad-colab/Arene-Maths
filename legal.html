@@ -6,7 +6,7 @@ nav{position:sticky;top:0;background:#0f1420;padding:8px 0}hr{border:0;border-to
 <nav><a href="#fr">🇫🇷 Français</a> · <a href="#en">🇬🇧 English</a></nav><div id="fr">
 <h1 id="mentions-légales-arène-mathématique">Mentions légales — Arène
 Mathématique</h1>
-<p><em>Application OmniMath · version 1.9.0 · en vigueur le 29 décembre
+<p><em>Application OmniMath · version 2.2.0 · en vigueur le 31 décembre
 2026</em></p>
 <h2 id="licence-tous-droits-réservés">1. Licence : tous droits
 réservés</h2>
@@ -103,9 +103,53 @@ membres et leurs points) est visible par les joueurs connectés. Quitter
 la guilde, ou supprimer ton compte, te retire immédiatement de sa liste.
 Les noms de guildes et devises doivent rester respectueux ; le chef peut
 renvoyer un membre.</li>
-<li><strong>Autres modes en ligne</strong> (duels entre joueurs…) :
-cette politique sera mise à jour <strong>avant</strong> leur mise en
-service.</li>
+<li><strong>Apparence synchronisée (v2.0)</strong> : pour que les autres
+joueurs voient ton stick, l’application envoie au serveur
+<strong>uniquement</strong> la couleur de ton personnage et les objets
+de ta tenue (aucun nom réel, aucune photo). Cette apparence est visible
+des autres joueurs connectés (statistiques, guilde, salles de jeu). Elle
+est effacée avec ton compte.</li>
+<li><strong>Salles en ligne et duels (v2.0)</strong> : si tu crées ou
+rejoins une salle (code à 5 caractères, ou salle publique), le serveur
+conserve le temps de la partie : la liste des places, ton pseudo et ton
+apparence visibles des autres joueurs de la salle, le <strong>journal
+des coups</strong> de la partie (pour la rejouer et la valider), son
+résultat et, pour les duels, ta <strong>cote</strong> (classement des
+duels, publique : pseudo et cote). En coopération Battle, le serveur
+garde le score de chaque joueur. Ces données sont supprimées avec ton
+compte (le journal anonyme d’une partie terminée peut être conservé pour
+la lutte contre la triche). Quitter une partie en cours ou manquer trois
+tours d’affilée = forfait. Il n’y a <strong>pas de messagerie
+libre</strong> entre joueurs. L’hébergeur peut conserver des journaux
+techniques (adresse IP).</li>
+<li><strong>Identifiant, amis et invitations (v2.1)</strong> : chaque
+compte reçoit un <strong>identifiant public</strong> (#1234567) que les
+autres joueurs connectés peuvent utiliser, avec ton pseudo, pour te
+trouver. Le serveur conserve ta <strong>liste d’amis</strong>, tes
+<strong>invitations</strong> (amis, guilde, salle) en attente ou
+récentes, et un indicateur <strong>« en ligne / dans un salon / en
+partie »</strong> qui n’existe que tant que l’application est ouverte
+(il disparaît environ 45 secondes après la fermeture). Seuls tes
+<strong>amis</strong> voient cet indicateur (et ton apparence, ton
+pseudo, ta guilde) ; les autres joueurs qui te trouvent par recherche
+voient aussi si tu es en ligne. Tu peux <strong>retirer un ami</strong>
+à tout moment, <strong>refuser</strong> une invitation ; supprimer ton
+compte efface ton identifiant, tes amitiés et tes invitations. Les
+demandes d’amis expirent après 7 jours, les invitations en salle après 3
+minutes.</li>
+<li><strong>Matching, bots et salles publiées (v2.2)</strong> : quand tu
+lances un <strong>matching</strong>, ton identifiant de joueur et le
+mode/niveau choisi sont placés dans une <strong>file d’attente</strong>
+(retirée dès que tu es apparié, que tu annules ou que tu fermes
+l’application). Si personne du même niveau n’est trouvé en 30 secondes,
+des <strong>bots d’entraînement</strong> (toujours marqués 🤖, jamais
+présentés comme des humains) complètent la partie ; ces parties
+<strong>ne modifient ni la cote ni le classement</strong>, et les bots
+n’apparaissent jamais dans les classements. Une salle que tu
+<strong>publies</strong> est visible des autres joueurs connectés
+(pseudo du chef, places, niveau) jusqu’à son départ ou sa fermeture. Une
+visite guidée s’affiche à la première connexion ; seul l’état « vue /
+non vue » est gardé sur ton appareil.</li>
 </ul>
 <h2 id="conditions-dutilisation">4. Conditions d’utilisation</h2>
 <ul>
@@ -127,7 +171,7 @@ et questions : https://github.com/fazad-colab/Arene-Maths/issues</p>
 </div><hr><div id="en">
 <h1 id="legal-notices-mathematical-arena">Legal notices — Mathematical
 Arena</h1>
-<p><em>OmniMath app · version 1.9.0 · effective December 29,
+<p><em>OmniMath app · version 2.2.0 · effective December 31,
 2026</em></p>
 <h2 id="license-all-rights-reserved">1. License: all rights
 reserved</h2>
@@ -215,8 +259,46 @@ members’ nicknames and their points) is visible to signed-in players.
 Leaving the guild, or deleting your account, removes you from its list
 immediately. Guild names and mottos must stay respectful; the leader can
 remove a member.</li>
-<li><strong>Other online modes</strong> (player-versus-player duels…):
-this policy will be updated <strong>before</strong> they go live.</li>
+<li><strong>Synchronised look (v2.0)</strong>: so other players can see
+your stick, the app sends the server <strong>only</strong> your
+character’s color and the items of your outfit (no real name, no photo).
+This look is visible to other signed-in players (statistics, guild, game
+rooms). It is erased with your account.</li>
+<li><strong>Online rooms and duels (v2.0)</strong>: if you create or
+join a room (5-character code, or public room), the server keeps: the
+list of seats, your nickname and look, visible to the other players in
+the room, the <strong>move log</strong> of the game (to replay and
+validate it), its result and, for duels, your <strong>rating</strong>
+(public duel ranking: nickname and rating). In Battle co-op, the server
+keeps each player’s score. This data is deleted with your account (the
+anonymous log of a finished game may be kept for anti-cheat). Leaving a
+game in progress or missing three turns in a row = forfeit. There is
+<strong>no free chat</strong> between players. The host may keep
+technical logs (IP address).</li>
+<li><strong>ID, friends and invitations (v2.1)</strong>: every account
+gets a <strong>public ID</strong> (#1234567) that other signed-in
+players can use, with your nickname, to find you. The server keeps your
+<strong>friend list</strong>, your pending or recent
+<strong>invitations</strong> (friends, guild, room) and an
+<strong>“online / in a lobby / in a match”</strong> indicator that only
+exists while the app is open (it disappears about 45 seconds after you
+close it). Only your <strong>friends</strong> see that indicator (and
+your look, nickname and guild); players who find you by search also see
+whether you are online. You can <strong>remove a friend</strong> or
+<strong>decline</strong> an invitation at any time; deleting your
+account erases your ID, friendships and invitations. Friend requests
+expire after 7 days, room invitations after 3 minutes.</li>
+<li><strong>Matching, bots and published rooms (v2.2)</strong>: when you
+start a <strong>matching</strong>, your player ID and the chosen
+mode/level are placed in a <strong>waiting queue</strong> (removed as
+soon as you are matched, cancel, or close the app). If nobody of the
+same level is found within 30 seconds, <strong>practice bots</strong>
+(always marked 🤖, never passed off as humans) complete the game; such
+games <strong>never change your rating or ranking</strong>, and bots
+never appear in leaderboards. A room you <strong>publish</strong> is
+visible to other signed-in players (host nickname, seats, level) until
+it starts or closes. A guided tour appears on first sign-in; only a
+“seen / not seen” flag is kept on your device.</li>
 </ul>
 <h2 id="terms-of-use">4. Terms of use</h2>
 <ul>

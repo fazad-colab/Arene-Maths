@@ -31,6 +31,12 @@ import { openPuzzleList, openTuto, openDaily, rankBanner } from './screens/puzzl
 import { openCounter } from './screens/counter.js';
 import { gate, openAccount } from './screens/auth.js';
 import { loggedIn } from './ranked.js';
+import * as RKC from './ranked.js';
+import { pvpLocal, slotId } from './pvp.js';
+import { sanitizeOutfit } from './wardrobe.js';
+import { duelResult } from './screens/salon.js';
+import { initFriends } from './friends.js';
+import { initTour } from './tour.js';
 import { openReplay, openHistory } from './screens/replay.js';
 import { openSettings, openSheet, openCodex, openHelp } from './screens/settings.js';
 
@@ -40,6 +46,7 @@ const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } cat
 let G = null, cfg = load('omnimath.cfg', { mode: 'solo', level: 1, role: 'analyste', diff: 'normal' });
 let forged = null, rng = makeRng(1), sel = null, selCard = null, param = null, exprAst = null, timer = null, left = 0, humanTurn = false;
 let stage = null, REC = null, whyList = [], lastRec = null;
+let PV = null;   // PV : duel en ligne entre joueurs (salle du serveur, journal de coups rejoué des deux côtés)
 let RK = null, turnT0 = 0;   // RK : partie classée en cours (graine du serveur, enregistrement des coups pour le rejeu)
 const HUMAN = 't0p0';
 let ST = null, LAST = [], tense = false, lastProgress = 0, folded = false, coachOn = true;
@@ -50,7 +57,7 @@ const PTS = [-10, -5, -3, -2, -1, -0.5, 0, 0.5, 1, 2, 3, 5, 10];
 const speed = () => (byId(G, HUMAN)?.alive ? 1 : 0.25);
 // Durée laissée à l'animation d'un coup avant de passer au tour suivant (le tour ne reprend qu'après l'impact)
 const ANIM_MS = 2900;
-const S = (f, cat, o = {}) => say(f, cat, getLang(), { humanId: HUMAN, ...o });
+const S = (f, cat, o = {}) => (PV ? undefined : say(f, cat, getLang(), { humanId: HUMAN, ...o }));   // pas de répliques automatiques dans la bouche de vrais joueurs
 // Dialogues automatiques d'après le coup joué (menaces, cris, encouragements, railleries, PV bas)
 function chatFor(actor, target, bT, aT, result, hitAt) {
   const lang = getLang(), foes = actor.team !== target.team, dmg = result.dPV ?? 0;
@@ -112,7 +119,8 @@ function openGameMenu() {
 }
 function closeGameMenu() { $('gmenu').classList.add('hidden'); setPaused(false); }
 function quitGame() {
-  if (!confirm(t('game.quitq'))) return;
+  if (!confirm(t(PV ? 'pv.quitq' : 'game.quitq'))) return;
+  if (PV) { PV.ended = true; RKC.roomLeave().catch(() => {}); PV = null; }
   $('gmenu').classList.add('hidden');
   gen++; pendingQ.length = 0; paused = false; stopTimer(); arena.stop(); stopVoice(); show('menu');
 }
@@ -203,7 +211,9 @@ function initMenu() {
   $('m-free').onclick = openSetup;
   $('m-puz').onclick = openPuzzleList;
   $('m-battle').onclick = openBattleMenu;
-  $('m-ranked').onclick = () => openRanked({ startClash: (rk) => startGame(null, rk) });
+  const rankedCtx = { startClash: (rk) => startGame(null, rk), startDuel };
+  $('m-ranked').onclick = () => openRanked(rankedCtx, 'battle');
+  document.addEventListener('omnimath:ranked', (e) => openRanked(rankedCtx, e.detail));   // salons classés (un par mode), depuis le lobby
   $('m-forge').onclick = () => openForge();
   $('m-book').onclick = openBook;
   $('m-daily').onclick = openDaily;
@@ -241,29 +251,31 @@ function initMenu() {
 const startStage = (s) => startGame(s);
 
 // ---------- Partie ----------
-function startGame(st, rk = null) {
-  coachOn = !rk && settings().coach !== false;
+function startGame(st, rk = null, pv = null) {
+  coachOn = !rk && !pv && settings().coach !== false;   // pas de conseils du coach dans les parties classées ni en duel
   stopTimer();
   gen++; pendingQ.length = 0; paused = false; reactLeft = 0; incoming = false; gaugeHold = 0;
   ST = mkStats(); LAST = []; tense = false; folded = false; lastProgress = performance.now();
   stopVoice(); $('chatfeed').innerHTML = ''; $('qchat').classList.add('hidden');
   $('explain').classList.add('hidden');
   stage = st;
+  PV = pv ? { room: pv.room, P: pv.P, since: pv.since, queue: [], pos: null, looks: pv.looks, ended: false, resyncing: false, fails: 0 } : null;
   let opts;
   RK = rk ? { ...rk, rec: { v: 1, kind: 'clash', level: rk.level, seed: rk.seed, diff: rk.diff, weapons: rk.weapons.map((w) => ({ src: w.src, name: w.name, cert: w.cert })), ev: [], claim: null } } : null;
-  if (rk) opts = { mode: 'solo', level: rk.level };
+  if (pv) opts = { mode: pv.room.size === 2 ? 'solo' : 'duo', level: pv.room.level };
+  else if (rk) opts = { mode: 'solo', level: rk.level };
   else if (st) opts = { mode: st.mode, level: st.level, humanRole: st.role ?? 'analyste', allowed: st.allowed ?? null };
   else {
     const tp = teacherPreset();
     opts = { mode: cfg.mode, level: tp ? tp.level : cfg.level, humanRole: cfg.role, allowed: tp ? tp.allowed : null, noExpr: tp ? tp.noExpr : false, turnSeconds: tp ? tp.seconds : null };
   }
-  G = rk ? newGame(clashOpts({ level: rk.level, seed: rk.seed, weapons: rk.weapons })) : newGame(opts);
+  G = pv ? pv.G : rk ? newGame(clashOpts({ level: rk.level, seed: rk.seed, weapons: rk.weapons })) : newGame(opts);
   const diff = rk ? rk.diff : st ? st.diff : cfg.diff;
   G.diff = diff;
   { // personnalisation : nom du joueur, noms des alliés, voix
     const pf = getProfile();
     const me = G.fighters.find((f) => f.id === HUMAN); if (pf.name) me.name = pf.name;
-    G.fighters.filter((f) => f.team === 0 && f.id !== HUMAN).forEach((f, i) => { if (pf.allies[i]) f.name = pf.allies[i]; });
+    if (!PV) G.fighters.filter((f) => f.team === 0 && f.id !== HUMAN).forEach((f, i) => { if (pf.allies[i]) f.name = pf.allies[i]; });
     assignVoices(G.fighters, HUMAN, pf.pitch);
     G.teamName = pf.teamName;
   }
@@ -271,7 +283,7 @@ function startGame(st, rk = null) {
   sel = G.fighters.find((f) => f.team === 1).id; selCard = null; param = null; exprAst = null; whyList = [];
   REC = { id: Date.now(), date: new Date().toLocaleString(), title: st ? L(st.title) : `${t('mode.' + opts.mode)} · ${t('lvl.' + opts.level)}`, mode: opts.mode, level: opts.level, steps: [], result: '' };
   $('log').innerHTML = '';
-  $('expr-in').value = ''; $('expr-box').classList.toggle('hidden', !!G.noExpr); $('expr-in').readOnly = !!rk; $('btn-explain').classList.toggle('hidden', !!rk);
+  $('expr-in').value = ''; $('expr-box').classList.toggle('hidden', !!G.noExpr); $('expr-in').readOnly = !!rk; $('btn-explain').classList.toggle('hidden', !!rk || !!pv);
   show('game');
   enterGameView();
   applyHud();
@@ -299,6 +311,7 @@ function beginTurn() {
   if (G.done) return finish();
   if (!cur.alive) return later(endTurn, 400 * speed());
   if (cur.id === HUMAN) startHuman();
+  else if (PV) { humanTurn = false; $('turn-msg').textContent = t('pv.wait', { n: cur.name }); remoteTurn(cur); }
   else { humanTurn = false; $('turn-msg').textContent = t('game.aiturn', { n: cur.name }); later(() => aiPlay(cur), 900 * speed()); }
 }
 
@@ -325,6 +338,7 @@ function doMove(mv) {
   if (result.illegal) return result;
   G = state;
   { const an = auditGame(G); if (an.length && !G.flagged) { G.flagged = true; const q = progress(); q.sheriff = q.sheriff ?? { flags: 0 }; q.sheriff.flags++; saveProgress(q); chatSheriff(L(an[0])); } }
+  if (PV && mv.actor === HUMAN) pvSend(mv);
   if (RK && mv.actor === HUMAN) { const m = { kind: mv.kind, target: mv.target ?? mv.actor }; if (mv.kind === 'card') { m.card = mv.card; m.param = mv.param ?? null; } if (mv.kind === 'expr') { m.src = mv.src; m.name = mv.name ?? null; } RK.rec.ev.push(['mv', m, Math.round(performance.now() - turnT0)]); }
   if (mv.actor !== HUMAN && target.team === 0) incoming = true;
   const afterT = byId(G, target.id);
@@ -372,6 +386,7 @@ function renderEndStats() {
 }
 function finish() {
   stopTimer();
+  if (PV) return pvEnd();
   if (RK) {
     const rk = RK; RK = null;
     rk.rec.claim = { winner: winner(G), rounds: G.round, pv: Math.round(pvF(byId(G, HUMAN)) * 10) / 10 };
@@ -409,12 +424,13 @@ function finish() {
 // ---------- Tour humain ----------
 function startHuman() {
   humanTurn = true; lastProgress = performance.now(); turnT0 = performance.now();
+  if (PV) PV.pos = null;
   { const m2 = G.fighters.find((f) => f.team === 0 && f.alive && f.id !== HUMAN); if (m2 && Math.random() < 0.3) S(m2, Math.random() < 0.7 ? 'tactic' : 'chat'); }
   selCard = null; param = null; exprAst = null; $('expr-in').value = '';
   const foe = G.fighters.find((f) => f.team === 1 && f.alive);
   if (!sel || !byId(G, sel).alive) sel = foe ? foe.id : HUMAN;
   left = turnSeconds();
-  reactLeft = incoming ? Math.max(0, Math.min(10, Number(settings().react) || 0)) : 0;
+  reactLeft = incoming && !PV ? Math.max(0, Math.min(10, Number(settings().react) || 0)) : 0;   // en duel, le serveur compte le temps : pas de temps de réaction en plus
   incoming = false;
   stopTimer();
   sfx('turn');
@@ -718,6 +734,108 @@ function wire() {
   };
 }
 
+// ---------- Duel en ligne ----------
+// Le journal de coups (identique pour tous) est la seule source de vérité : chaque client rejoue ce que le serveur a validé.
+function ffState(G0, P, log) {
+  let G = G0, k = 0, guard = 0;
+  while (guard++ < 900) {
+    const probe = startTurn(G).state;
+    if (probe.done) return G;
+    const cur = currentFighter(probe);
+    if (!cur.alive) { G = advance(probe); continue; }
+    if (k >= log.length) return G;
+    let S2 = probe, played = false;
+    while (k < log.length && !played) {
+      const e = log[k++], id = P.to(e.a);
+      if (e.ev[0] === 'pos') { const r = moveTo(S2, id, e.ev[1]); if (r.ok) S2 = r.state; }
+      else { const m = e.ev[1]; S2 = applyMove(S2, { ...m, target: P.to(m.target), actor: id }).state; played = true; }
+    }
+    if (S2.done) return S2;
+    G = advance(S2);
+  }
+  return G;
+}
+export function startDuel(room) {
+  const names = []; room.seats.forEach((s) => { names[s.slot] = s.name; });
+  const { G: G0, P } = pvpLocal({ level: room.level, seed: room.seed, size: room.size, names }, room.mySlot);
+  const G1 = ffState(G0, P, room.log ?? []);
+  const looks = {};
+  for (const s of room.seats) looks[P.to(slotId(s.slot))] = s.look ? { color: s.look.color, outfit: sanitizeOutfit(s.look.outfit) } : {};
+  startGame(null, null, { room, P, G: G1, since: room.n ?? 0, looks });
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function pvSend(mv) {
+  const pv = PV; if (!pv) return;
+  const m = { kind: mv.kind, target: pv.P.from(mv.target ?? mv.actor) };
+  if (mv.kind === 'card') { m.card = mv.card; m.param = mv.param ?? null; }
+  const evs = []; if (pv.pos !== null && pv.pos !== undefined) evs.push(['pos', pv.pos]); evs.push(['mv', m]);
+  const sinceBefore = pv.since; pv.since += evs.length;   // mes propres entrées ne doivent pas me revenir au prochain sondage
+  (async () => {
+    for (let a = 0; a < 3; a++) {
+      if (PV !== pv) return;
+      try { await RKC.roomMove(pv.room.id, evs, sinceBefore); return; } catch (e) { if (e.status === 400 || e.status === 409) return pvResync(); await sleep(1200); }
+    }
+    pvResync();
+  })();
+}
+async function pvResync() {
+  const pv = PV; if (!pv || pv.resyncing || pv.ended) return; pv.resyncing = true;
+  $('turn-msg').textContent = t('pv.resync');
+  for (let a = 0; a < 6 && PV === pv; a++) {
+    try {
+      const room = await RKC.roomGet(pv.room.id, 0);
+      if (room.state === 'done') { pv.resyncing = false; return pvEnd(); }
+      room.mySlot = pv.room.mySlot; room.seats = room.seats.length ? room.seats : pv.room.seats; room.log = room.log ?? [];
+      return startDuel(room);
+    } catch { await sleep(1500); }
+  }
+  pv.resyncing = false;
+}
+function remoteTurn(cur) {
+  const pv = PV, my = gen; if (!pv) return;
+  const poll = async () => {
+    if (PV !== pv || gen !== my || pv.ended) return;
+    if (pv.queue.length) return playRemote(cur);
+    try {
+      const r = await RKC.roomGet(pv.room.id, pv.since);
+      if (PV !== pv || gen !== my) return;
+      pv.fails = 0;
+      if (r.log.length) { pv.queue.push(...r.log); pv.since = r.n; return playRemote(cur); }
+      if (r.state === 'done') return pvEnd();
+      $('turn-msg').textContent = t('pv.wait', { n: cur.name }) + (r.left_ms ? ` · ${Math.ceil(r.left_ms / 1000)} s` : '');
+    } catch (e) {
+      if (++pv.fails >= 8) { $('turn-msg').textContent = t('rk.err.offline'); }
+    }
+    later(poll, 1800);
+  };
+  poll();
+}
+function playRemote(cur) {
+  const pv = PV; if (!pv) return;
+  let mv = null;
+  while (pv.queue.length) {
+    const e = pv.queue.shift();
+    if (pv.P.to(e.a) !== cur.id) return pvResync();
+    if (e.ev[0] === 'pos') { const r = moveTo(G, cur.id, e.ev[1]); if (r.ok) G = r.state; continue; }
+    mv = { ...e.ev[1], target: pv.P.to(e.ev[1].target), actor: cur.id }; break;
+  }
+  if (!mv) return remoteTurn(cur);
+  render();
+  const r = doMove(mv);
+  if (r?.illegal) return pvResync();
+  later(endTurn, Math.max(900, (r?.animMs ?? 0) + 700) * Math.max(speed(), 0.4));
+}
+async function pvEnd() {
+  const pv = PV; if (!pv || pv.ended) return; pv.ended = true;
+  arena.stop(); stopVoice(); stopTimer();
+  let room = null;
+  for (let i = 0; i < 10; i++) { try { room = await RKC.roomGet(pv.room.id, 0); if (room.state === 'done') break; } catch { /* nouvelle tentative */ } await sleep(900); }
+  PV = null;
+  const w = room?.winner;
+  sfx(w === pv.room.mySlot % 2 ? 'win' : 'lose'); music.go('menu');
+  duelResult(room ?? pv.room, pv.room.mySlot);
+}
+
 function moveHuman(x) {
   if (!humanTurn || !G) return;
   const me = byId(G, HUMAN);
@@ -726,13 +844,17 @@ function moveHuman(x) {
   const r = moveTo(G, HUMAN, p);
   if (r.ok) {
     G = r.state; sfx('click'); render();
+    if (PV) PV.pos = p;
     if (RK) { const ev = RK.rec.ev; if (ev.length && ev[ev.length - 1][0] === 'pos') ev.pop(); ev.push(['pos', p]); }
   }
 }
 
 function boot() {
   initLang();
-  arena = createArena($('arena'), { onPick: moveHuman, beat: () => (settings().dance === false ? null : music.beat()), look: (f) => { const p = getProfile(); if (f.id === HUMAN) return { color: p.color, outfit: p.outfit }; if (f.team !== 0) return {}; const i = Math.max(0, G.fighters.filter((x) => x.team === 0 && x.id !== HUMAN).findIndex((x) => x.id === f.id)); const a = p.alliesLook[i] ?? {}; return { color: a.color || p.teamColor, outfit: a.outfit }; } });
+  initFriends();
+  initTour();
+  RKC.syncLook();   // apparence synchronisée avec le serveur (envoyée seulement si elle a changé)
+  arena = createArena($('arena'), { onPick: moveHuman, beat: () => (settings().dance === false ? null : music.beat()), look: (f) => { const p = getProfile(); if (f.id === HUMAN) return { color: p.color, outfit: p.outfit }; if (PV) return PV.looks[f.id] ?? {}; if (f.team !== 0) return {}; const i = Math.max(0, G.fighters.filter((x) => x.team === 0 && x.id !== HUMAN).findIndex((x) => x.id === f.id)); const a = p.alliesLook[i] ?? {}; return { color: a.color || p.teamColor, outfit: a.outfit }; } });
   window.__arena = arena;
   setPerfMode(settings().perf ?? 'auto'); coachOn = settings().coach !== false;
   $('pos').oninput = () => moveHuman(Xu(Number($('pos').value) / 100));
@@ -752,7 +874,8 @@ function boot() {
     ambientFun();
     const overlay = ['explain', 'gmenu', 'qchat'].some((id) => !$(id).classList.contains('hidden'));
     if (paused && !overlay) { if (!window.__pz) window.__pz = performance.now(); else if (performance.now() - window.__pz > 1500) { window.__pz = 0; setPaused(false); } } else window.__pz = 0;
-    if (!paused && !humanTurn && performance.now() - lastProgress > 12000 + ANIM_MS) { lastProgress = performance.now(); try { endTurn(); } catch { /* ignoré */ } }
+    if (!paused && !humanTurn && !PV && performance.now() - lastProgress > 12000 + ANIM_MS)   // (en duel, l'attente de l'adversaire est gérée par le serveur)
+     { lastProgress = performance.now(); try { endTurn(); } catch { /* ignoré */ } }
     if (!paused && humanTurn && performance.now() - lastProgress > (turnSeconds() + reactLeft + 15) * 1000) { lastProgress = performance.now(); humanTurn = false; stopTimer(); try { doMove({ kind: 'id', actor: HUMAN, target: HUMAN }); later(endTurn, 900); } catch { /* ignoré */ } }
   }, 1000);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});

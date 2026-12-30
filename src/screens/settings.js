@@ -45,7 +45,7 @@ function openBlock(id) {
       <div id="st-hed"></div>
       <label class="field">${esc(t('set.hud.all'))}<input type="range" id="st-hall" min="0" max="100" step="5" value="${Math.round(getLayout(s.hud).hand.o * 100)}"></label>
       <button id="st-hreset" class="ghost">${esc(t('set.hud.reset'))}</button>`,
-    data: `<button id="st-legal" class="ghost">${esc(t('set.legal'))}</button><p class="fine left">${esc(t('set.shinote'))}</p><button id="st-reset" class="ghost danger">${esc(t('set.reset'))}</button>`,
+    data: `<button id="st-tour" class="ghost">🤖 ${esc(t('tour.replay'))}</button><button id="st-legal" class="ghost">${esc(t('set.legal'))}</button><p class="fine left">${esc(t('set.shinote'))}</p><button id="st-reset" class="ghost danger">${esc(t('set.reset'))}</button>`,
   };
   const body = page(t(blk.k), bodies[id], 'menu');
   $('page-back').onclick = openSettings;
@@ -73,6 +73,7 @@ function openBlock(id) {
     on('st-hreset', 'onclick', () => { resetHud(s.hud); openBlock('hud'); });
   }
   on('st-legal', 'onclick', openLegal);
+  on('st-tour', 'onclick', () => { saveSettings({ onboard: {} }); show('menu'); });
   on('st-tpl', 'onclick', () => { if (!downloadText('omnimath-traduction.json', translationTemplate(), 'application/json')) dialog(`<pre class="code">${esc(translationTemplate())}</pre>`); });
   on('st-reset', 'onclick', () => {
     if (confirm(t('set.resetq'))) {

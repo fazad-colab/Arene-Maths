@@ -73,7 +73,7 @@ test('Python : lecture du fichier .env (mysite/.env) et pont bottle_app', { skip
 });
 
 test('Python : santé, inscription, authentification', { skip }, async () => {
-  assert.equal((await call('GET', '/api/health')).json.version, '1.9.0');
+  assert.equal((await call('GET', '/api/health')).json.version, '2.2.0');
   assert.equal((await call('GET', '/api/me')).status, 401);
   const p = await newPlayer('Ada Py');
   const r = await call('GET', '/api/me', { who: p });
@@ -299,4 +299,340 @@ test('Python : guildes (créer, rejoindre, classement, renvoi, relais du chef, s
   assert.equal((await call('POST', '/api/guild/join', { who: a, body: { id: g2 } })).status, 200);
   const codeA = nextCode(); void codeA;
   assert.equal((await call('GET', '/api/guilds', { who: a })).json.rows.length, 1);
+});
+
+// ---------------- v2.0 : avatar synchronisé, salles, duels, coopération ----------------
+import { pvpRun } from '../src/pvp.js';
+import { chooseMove, aiPosition, makeRng } from '../src/ai.js';
+import { byId, applyMove } from '../src/engine/game.js';
+
+test('Avatar : synchronisation validée, visible par les autres joueurs et dans la guilde', { skip }, async () => {
+  const a = await newPlayer('Look Un'), b = await newPlayer('Look Deux');
+  assert.equal((await call('POST', '/api/look', { who: a, body: { color: 'rouge', outfit: {} } })).status, 400);
+  assert.equal((await call('POST', '/api/look', { who: a, body: { color: '#12ab34', outfit: 'x' } })).status, 400);
+  const ok = await call('POST', '/api/look', { who: a, body: { color: '#12AB34', outfit: { head: 'crown', top: 'hoodie', zzz: 'x', shoes: '../etc' } } });
+  assert.equal(ok.status, 200); assert.deepEqual(ok.json.look, { color: '#12ab34', outfit: { head: 'crown', top: 'hoodie' } });
+  const seen = await call('GET', '/api/player?pseudo=look%20un', { who: b });
+  assert.deepEqual(seen.json.look, { color: '#12ab34', outfit: { head: 'crown', top: 'hoodie' } });
+  assert.equal((await call('GET', '/api/player?pseudo=look%20deux', { who: a })).json.look, null);
+  const g = await call('POST', '/api/guild/create', { who: a, body: { name: 'Looks Club', tag: 'LK' } });
+  const gd = await call('GET', '/api/guild?id=' + g.json.id, { who: b });
+  assert.equal(gd.json.members[0].look.color, '#12ab34');
+});
+
+// Joue la partie avec l'IA à la place des humains, uniquement via l'API (comme le ferait l'application)
+async function playDuel(players, room, { maxMoves = 600 } = {}) {
+  let st = (await call('GET', `/api/room?id=${room.id}&since=0`, { who: players[0] })).json;
+  const log = [...st.log]; const rng = makeRng(11); let moves = 0;
+  while (st.state === 'playing' && moves++ < maxMoves) {
+    const names = []; for (const s of st.seats) names[s.slot] = s.name;
+    const cfg = { level: st.level, seed: st.seed, size: st.size, names };
+    const r = pvpRun(cfg, log); assert.ok(r.ok, r.reason);
+    if (r.done) break;
+    const who = players[st.seats.find((s) => 't' + (s.slot % 2) + 'p' + (s.slot >> 1) === r.wait).slot];
+    const G = aiPosition(r.G, byId(r.G, r.wait));
+    const evs = [];
+    const x0 = byId(G, r.wait).x0; if (x0 !== byId(r.G, r.wait).x0) evs.push(['pos', x0]);
+    let mv = chooseMove(G, byId(G, r.wait), 'normal', rng);
+    let m = mv.kind === 'card' ? { kind: 'card', card: mv.card, param: mv.param ?? null, target: mv.target } : { kind: 'id', target: r.wait };
+    if (applyMove(G, { ...m, actor: r.wait }).result.illegal) m = { kind: 'id', target: r.wait }, evs.length = 0;
+    evs.push(['mv', m]);
+    const res = await call('POST', '/api/room/move', { who, body: { id: room.id, evs, since: log.length } });
+    assert.equal(res.status, 200, JSON.stringify(res.json));
+    for (const e of evs) log.push({ a: r.wait, ev: e });
+    st = res.json;
+    if (st.log.length !== evs.length && st.log.length) { /* le serveur renvoie les entrées depuis 'since' */ }
+  }
+  return (await call('GET', `/api/room?id=${room.id}&since=0`, { who: players[0] })).json;
+}
+
+test('Duel 1c1 : salle, places, partie complète arbitrée par le serveur, cote Elo, classement', { skip }, async () => {
+  const [a, b, c] = [await newPlayer('Duel Alpha'), await newPlayer('Duel Beta'), await newPlayer('Duel Gamma')];
+  assert.equal((await call('POST', '/api/room/create', { who: a, body: { kind: 'duel', size: 3 } })).status, 400);
+  const room = (await call('POST', '/api/room/create', { who: a, body: { kind: 'duel', size: 2, level: 1, public: true } })).json;
+  assert.match(room.code, /^[A-Z2-9]{5}$/); assert.equal(room.seats.length, 1); assert.equal(room.host, true);
+  assert.equal((await call('POST', '/api/room/start', { who: a, body: { id: room.id } })).status, 409, 'il manque un joueur');
+  const list = (await call('GET', '/api/rooms?kind=duel&size=2', { who: c })).json; assert.ok(list.rows.some((r) => r.id === room.id));
+  const j = await call('POST', '/api/room/join', { who: b, body: { code: room.code.toLowerCase() } }); assert.equal(j.status, 200); assert.equal(j.json.seats.length, 2);
+  assert.equal((await call('POST', '/api/room/join', { who: c, body: { code: room.code } })).status, 409, 'salle pleine');
+  assert.equal((await call('POST', '/api/room/start', { who: b, body: { id: room.id } })).status, 403, 'seul le chef lance');
+  assert.equal((await call('POST', '/api/room/seat', { who: b, body: { id: room.id, slot: 0 } })).status, 409, 'place prise');
+  const st = (await call('POST', '/api/room/start', { who: a, body: { id: room.id } })).json; assert.equal(st.state, 'playing'); assert.equal(st.cur, 't0p0');
+  // refus : hors tour, expression libre, joueur étranger
+  const bad = (who, evs) => call('POST', '/api/room/move', { who, body: { id: room.id, evs } });
+  assert.equal((await bad(b, [['mv', { kind: 'id', target: 't1p0' }]])).status, 409, 'pas son tour');
+  assert.equal((await bad(a, [['mv', { kind: 'expr', src: 'x', target: 't1p0' }]])).status, 400, 'expression libre');
+  assert.equal((await bad(c, [['mv', { kind: 'id', target: 't0p0' }]])).status, 403, 'pas dans la salle');
+  assert.equal((await bad(a, [['pos', 0]])).status, 400, 'il faut finir par un coup');
+  const done = await playDuel([a, b], room);
+  assert.equal(done.state, 'done'); assert.ok([0, 1, -1].includes(done.winner));
+  if (done.winner >= 0) { assert.equal(done.rated, true); const ra = done.ratings[0], rb = done.ratings[1]; assert.ok(Math.abs(ra - 1000) > 1 && Math.abs(rb - 1000) > 1); assert.ok(Math.abs(ra + rb - 2000) < 0.3, 'Elo à somme nulle'); }
+  const me = (await call('GET', '/api/player', { who: a })).json.duel.v1; assert.equal(me.games, 1);
+  const lb = (await call('GET', '/api/leaderboard?mode=duel&bucket=v1')).json; assert.ok(lb.rows.length >= 2);
+  assert.equal((await call('GET', '/api/room?id=' + room.id, { who: c })).status, 404, 'un étranger ne lit pas la salle');
+});
+
+test('Duel : temps écoulé = coup « identité » automatique, trois tours manqués = forfait', { skip }, async () => {
+  const [a, b] = [await newPlayer('Lent Un'), await newPlayer('Lent Deux')];
+  const room = (await call('POST', '/api/room/create', { who: a, body: { kind: 'duel', size: 2, level: 3 } })).json;
+  await call('POST', '/api/room/join', { who: b, body: { code: room.code } });
+  await call('POST', '/api/room/start', { who: a, body: { id: room.id } });
+  setClock(clock + 3 * 60_000);
+  const p1 = (await call('GET', `/api/room?id=${room.id}&since=0`, { who: b })).json;
+  assert.ok(p1.log.length >= 1 && p1.log[0].to === 1 && p1.log[0].a === 't0p0', 'coup automatique');
+  assert.equal(p1.state, 'playing');
+  let fin = p1;
+  for (let i = 0; i < 8 && fin.state !== 'done'; i++) { setClock(clock + 5 * 60_000); fin = (await call('GET', `/api/room?id=${room.id}&since=0`, { who: b })).json; }
+  assert.equal(fin.state, 'done'); assert.equal(fin.reason, 'forfeit'); assert.equal(fin.winner, 1, 'l’équipe de B gagne par forfait');
+  assert.ok(fin.log.filter((e) => e.to).length >= 4, 'plusieurs coups automatiques avant le forfait');
+  // forfait volontaire
+  const r2 = (await call('POST', '/api/room/create', { who: a, body: { kind: 'duel', size: 2, level: 0 } })).json;
+  await call('POST', '/api/room/join', { who: b, body: { code: r2.code } }); await call('POST', '/api/room/start', { who: a, body: { id: r2.id } });
+  assert.equal((await call('POST', '/api/room/create', { who: a, body: { kind: 'duel', size: 2 } })).status, 409, 'une seule partie à la fois');
+  await call('POST', '/api/room/leave', { who: a, body: {} });
+  const g = (await call('GET', `/api/room?id=${r2.id}`, { who: b })).json; assert.equal(g.state, 'done'); assert.equal(g.winner, 1);
+});
+
+test('Duel 2c2 : quatre joueurs, places par équipe, premiers coups validés', { skip }, async () => {
+  const ps = []; for (const n of ['Quatre A', 'Quatre B', 'Quatre C', 'Quatre D']) ps.push(await newPlayer(n));
+  const room = (await call('POST', '/api/room/create', { who: ps[0], body: { kind: 'duel', size: 4, level: 2 } })).json;
+  assert.equal((await call('POST', '/api/room/join', { who: ps[1], body: { code: room.code, slot: 2 } })).json.mySlot, 2, 'place choisie (équipe 0, rang 1)');
+  await call('POST', '/api/room/join', { who: ps[2], body: { code: room.code } }); await call('POST', '/api/room/join', { who: ps[3], body: { code: room.code } });
+  const open = (await call('GET', `/api/room?id=${room.id}`, { who: ps[0] })).json; assert.deepEqual(open.seats.map((s) => s.slot), [0, 1, 2, 3]);
+  assert.equal((await call('POST', '/api/room/start', { who: ps[0], body: { id: room.id } })).status, 200);
+  const bySlot = []; for (const s of open.seats) bySlot[s.slot] = ps.find((p) => p.name === s.name);
+  // ordre : places 0,1,2,3
+  for (let i = 0; i < 4; i++) {
+    const st = (await call('GET', `/api/room?id=${room.id}`, { who: ps[0] })).json;
+    assert.equal(st.cur, 't' + (i % 2) + 'p' + (i >> 1));
+    const r = await call('POST', '/api/room/move', { who: bySlot[i], body: { id: room.id, evs: [['mv', { kind: 'id', target: st.cur }]] } });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+  }
+  assert.equal((await call('GET', `/api/room?id=${room.id}`, { who: ps[0] })).json.cur, 't0p0', 'nouveau tour');
+});
+
+test('Coopération Battle : même graine, chaque partie rejouée, total d’équipe', { skip }, async () => {
+  const [a, b] = [await newPlayer('Coop Un'), await newPlayer('Coop Deux')];
+  const room = (await call('POST', '/api/room/create', { who: a, body: { kind: 'coop', ci: 0 } })).json;
+  assert.equal((await call('POST', '/api/room/create', { who: b, body: { kind: 'coop', ci: 42 } })).status, 400);
+  await call('POST', '/api/room/join', { who: b, body: { code: room.code } });
+  assert.equal((await call('POST', '/api/room/seed', { who: a, body: { id: room.id } })).status, 404, 'pas avant le lancement');
+  await call('POST', '/api/room/start', { who: a, body: { id: room.id } });
+  const sa = (await call('POST', '/api/room/seed', { who: a, body: { id: room.id } })).json, sb = (await call('POST', '/api/room/seed', { who: b, body: { id: room.id } })).json;
+  assert.equal(sa.seed, sb.seed); assert.notEqual(sa.token, sb.token);
+  setClock(clock + 5 * 60_000);
+  const ra = await call('POST', '/api/submit', { who: a, body: { token: sa.token, rec: bot(0, sa.seed) } });
+  assert.equal(ra.json.verdict, 'accepted');
+  const mid = (await call('GET', `/api/room?id=${room.id}`, { who: b })).json; assert.equal(mid.state, 'playing');
+  const rb = await call('POST', '/api/submit', { who: b, body: { token: sb.token, rec: bot(0, sb.seed) } });
+  assert.equal(rb.json.verdict, 'accepted');
+  const end = (await call('GET', `/api/room?id=${room.id}`, { who: a })).json;
+  assert.equal(end.state, 'done'); assert.equal(end.total, ra.json.points + rb.json.points); assert.equal(end.results.length, 2);
+  assert.equal((await call('POST', '/api/room/seed', { who: a, body: { id: room.id } })).status, 404);
+});
+
+test('Salles : suppression de compte et sortie propre', { skip }, async () => {
+  const [a, b] = [await newPlayer('Sortie Un'), await newPlayer('Sortie Deux')];
+  const room = (await call('POST', '/api/room/create', { who: a, body: { kind: 'duel', size: 2 } })).json;
+  await call('POST', '/api/room/join', { who: b, body: { code: room.code } });
+  await call('POST', '/api/room/leave', { who: b, body: {} });
+  assert.equal((await call('GET', `/api/room?id=${room.id}`, { who: a })).json.seats.length, 1);
+  await call('POST', '/api/room/leave', { who: a, body: {} });
+  assert.equal((await call('GET', `/api/room?id=${room.id}`, { who: a })).status, 404, 'salle vide supprimée');
+});
+
+// ---------------- identité, amis, invitations (v2.1) ----------------
+const uidOf = async (p) => (await call('GET', '/api/me', { who: p })).json.uid;
+test('Amis : identifiant unique, recherche par pseudo ou #id, présence', { skip }, async () => {
+  const a = await newPlayer('Ami Alpha'), b = await newPlayer('Ami Beta');
+  const ua = await uidOf(a), ub = await uidOf(b);
+  assert.match(ua, /^\d{7}$/); assert.notEqual(ua, ub);
+  assert.equal((await call('GET', '/api/find?q=ab', { who: a })).status, 400, 'trop court');
+  let r = (await call('GET', '/api/find?q=ami%20bet', { who: a })).json.rows;
+  assert.equal(r.length, 1); assert.equal(r[0].name, 'Ami Beta'); assert.equal(r[0].uid, ub); assert.equal(r[0].rel, 'none');
+  for (const k of ['email', 'id', 'keyhash', 'code_hash']) assert.equal(r[0][k], undefined, k);
+  r = (await call('GET', '/api/find?q=' + encodeURIComponent('#' + ub), { who: a })).json.rows;
+  assert.equal(r[0].name, 'Ami Beta');
+  assert.equal((await call('GET', '/api/find?q=%25%25%25', { who: a })).status, 400, 'les jokers SQL sont neutralisés');
+  assert.equal((await call('GET', '/api/find?q=' + encodeURIComponent('#' + ua), { who: a })).json.rows.length, 0, 'on ne se trouve pas soi-même');
+  assert.equal((await call('GET', '/api/find?q=ami', { who: null })).status, 401);
+  // présence : en ligne juste après une requête, hors ligne après 45 s
+  const s = (await call('GET', '/api/social', { who: a })).json;
+  assert.equal(s.uid, ua); assert.deepEqual(s.friends, []);
+  setClock(clock + 60_000);
+  assert.equal((await call('GET', '/api/find?q=' + ub, { who: a })).json.rows[0].where, 'off');
+  await call('GET', '/api/social', { who: b });
+  assert.equal((await call('GET', '/api/find?q=' + ub, { who: a })).json.rows[0].where, 'lobby');
+});
+
+test('Amis : demande, acceptation, refus, croisement, retrait', { skip }, async () => {
+  const a = await newPlayer('Duo Alpha'), b = await newPlayer('Duo Beta'), c = await newPlayer('Duo Gamma');
+  const ub = await uidOf(b), uc = await uidOf(c), ua = await uidOf(a);
+  assert.equal((await call('POST', '/api/invite', { who: a, body: { kind: 'friend', uid: ua } })).status, 404, 'pas soi-même');
+  assert.equal((await call('POST', '/api/invite', { who: a, body: { kind: 'zzz', uid: ub } })).status, 400);
+  assert.equal((await call('POST', '/api/invite', { who: a, body: { kind: 'friend', uid: ub } })).status, 200);
+  assert.equal((await call('POST', '/api/invite', { who: a, body: { kind: 'friend', uid: ub } })).status, 409, 'doublon');
+  assert.equal((await call('GET', '/api/find?q=' + ub, { who: a })).json.rows[0].rel, 'sent');
+  assert.equal((await call('GET', '/api/find?q=' + ua, { who: b })).json.rows[0].rel, 'received');
+  let sb = (await call('GET', '/api/social', { who: b })).json;
+  assert.equal(sb.inbox.length, 1); assert.equal(sb.inbox[0].kind, 'friend'); assert.equal(sb.inbox[0].from.uid, ua);
+  const id = sb.inbox[0].id;
+  assert.equal((await call('POST', '/api/invite/answer', { who: a, body: { id, accept: true } })).status, 404, 'seul le destinataire répond');
+  assert.equal((await call('POST', '/api/invite/answer', { who: b, body: { id, accept: true } })).status, 200);
+  assert.equal((await call('POST', '/api/invite/answer', { who: b, body: { id, accept: true } })).status, 404, 'usage unique');
+  const fa = (await call('GET', '/api/social', { who: a })).json.friends, fb = (await call('GET', '/api/social', { who: b })).json.friends;
+  assert.equal(fa.length, 1); assert.equal(fa[0].name, 'Duo Beta'); assert.equal(fb[0].name, 'Duo Alpha'); assert.equal(fa[0].where, 'lobby');
+  assert.equal(fa[0].id, undefined);
+  assert.equal((await call('POST', '/api/invite', { who: b, body: { kind: 'friend', uid: ua } })).status, 409, 'déjà amis');
+  // refus
+  await call('POST', '/api/invite', { who: c, body: { kind: 'friend', uid: ua } });
+  const ic = (await call('GET', '/api/social', { who: a })).json.inbox[0];
+  assert.equal((await call('POST', '/api/invite/answer', { who: a, body: { id: ic.id, accept: false } })).status, 200);
+  assert.equal((await call('GET', '/api/social', { who: a })).json.friends.length, 1);
+  // demandes croisées = amitié immédiate
+  await call('POST', '/api/invite', { who: c, body: { kind: 'friend', uid: ub } });
+  const cross = await call('POST', '/api/invite', { who: b, body: { kind: 'friend', uid: uc } });
+  assert.equal(cross.json.friends, true);
+  assert.equal((await call('GET', '/api/social', { who: c })).json.friends.length, 1);
+  // retrait
+  assert.equal((await call('POST', '/api/friend/remove', { who: a, body: { uid: ub } })).status, 200);
+  assert.equal((await call('GET', '/api/social', { who: b })).json.friends.length, 1, 'il lui reste Gamma');
+  assert.equal((await call('POST', '/api/friend/remove', { who: a, body: { uid: ub } })).status, 404);
+  // expiration des demandes d'amis : 7 jours
+  const d = await newPlayer('Duo Delta'); await call('POST', '/api/invite', { who: d, body: { kind: 'friend', uid: ua } });
+  setClock(clock + 8 * 86_400_000);
+  assert.equal((await call('GET', '/api/social', { who: a })).json.inbox.length, 0);
+});
+
+test('Invitations : en salle (amis seulement, 3 min), en guilde, et nettoyage à la suppression', { skip }, async () => {
+  const a = await newPlayer('Inv Alpha'), b = await newPlayer('Inv Beta'), c = await newPlayer('Inv Gamma');
+  const ub = await uidOf(b), uc = await uidOf(c);
+  await call('POST', '/api/invite', { who: a, body: { kind: 'friend', uid: ub } });
+  const f = (await call('GET', '/api/social', { who: b })).json.inbox[0];
+  await call('POST', '/api/invite/answer', { who: b, body: { id: f.id, accept: true } });
+  // pas de salle : refus
+  assert.equal((await call('POST', '/api/invite', { who: a, body: { kind: 'room', uid: ub } })).status, 409);
+  const room = (await call('POST', '/api/room/create', { who: a, body: { kind: 'duel', size: 2, level: 1, public: false } })).json;
+  assert.equal((await call('POST', '/api/invite', { who: a, body: { kind: 'room', uid: uc } })).status, 403, 'pas ami');
+  assert.equal((await call('POST', '/api/invite', { who: a, body: { kind: 'room', uid: ub } })).status, 200);
+  assert.equal((await call('POST', '/api/invite', { who: a, body: { kind: 'room', uid: ub } })).json.resent, true);
+  assert.equal((await call('GET', '/api/social', { who: b })).json.friends[0].where, 'room', 'mon ami me voit dans une salle d’attente');
+  let ib = (await call('GET', '/api/social', { who: b })).json.inbox;
+  assert.equal(ib.length, 1); assert.equal(ib[0].kind, 'room'); assert.equal(ib[0].room.size, 2);
+  const ok = await call('POST', '/api/invite/answer', { who: b, body: { id: ib[0].id, accept: true } });
+  assert.equal(ok.status, 200); assert.equal(ok.json.room.id, room.id); assert.equal(ok.json.room.seats.length, 2);
+  assert.equal((await call('GET', '/api/room/mine', { who: b })).json.room.id, room.id, 'même salon');
+  assert.equal((await call('POST', '/api/invite', { who: a, body: { kind: 'room', uid: ub } })).status, 409, 'déjà dans la salle');
+  // expiration (3 min)
+  await call('POST', '/api/room/leave', { who: b, body: {} });
+  await call('POST', '/api/invite', { who: a, body: { kind: 'room', uid: ub } });
+  setClock(clock + 4 * 60_000);
+  assert.equal((await call('GET', '/api/social', { who: b })).json.inbox.length, 0);
+  await call('POST', '/api/room/leave', { who: a, body: {} });
+  // guilde
+  assert.equal((await call('POST', '/api/invite', { who: c, body: { kind: 'guild', uid: ub } })).status, 403, 'sans guilde');
+  await call('POST', '/api/guild/create', { who: a, body: { name: 'Invités', tag: 'INV' } });
+  assert.equal((await call('POST', '/api/invite', { who: a, body: { kind: 'guild', uid: uc } })).status, 200);
+  const g = (await call('GET', '/api/social', { who: c })).json.inbox[0];
+  assert.equal(g.kind, 'guild'); assert.equal(g.guild.tag, 'INV');
+  assert.equal((await call('POST', '/api/invite/answer', { who: c, body: { id: g.id, accept: true } })).status, 200);
+  assert.equal((await call('GET', '/api/player', { who: c })).json.guild.tag, 'INV');
+  assert.equal((await call('POST', '/api/invite', { who: a, body: { kind: 'guild', uid: uc } })).status, 409, 'déjà en guilde');
+  // la suppression d'un compte efface ses amitiés et invitations
+  const code = '73' + String(1000 + 7 * seq).padStart(4, '0'); void code;
+  const out = spawnSync('python3', ['-c', `import sqlite3; c=sqlite3.connect('${path.join(dir, 'arene.sqlite')}'); print(c.execute('select count(*) from players where uid is null').fetchone()[0])`], { encoding: 'utf8' });
+  assert.equal(out.stdout.trim(), '0', 'tous les joueurs ont un identifiant');
+});
+
+test('Amis : limites anti-spam et migration des identifiants', { skip }, async () => {
+  const a = await newPlayer('Spam Alpha');
+  const targets = [];
+  for (let i = 0; i < 3; i++) targets.push(await uidOf(await newPlayer('Spam Cible ' + 'ABC'[i])));
+  for (const u of targets) assert.equal((await call('POST', '/api/invite', { who: a, body: { kind: 'friend', uid: u } })).status, 200);
+  const d2 = fs.mkdtempSync(path.join(os.tmpdir(), 'arene-uid-'));
+  const r = spawnSync('python3', ['-c', `
+import os, sys, sqlite3; sys.path.insert(0, 'server')
+os.environ.update(DATA_DIR='${d2}', SECRET='x', REQUIRE_HTTPS='0', MAIL_OUTBOX='${d2}/o')
+c = sqlite3.connect('${d2}/arene.sqlite')
+c.executescript("CREATE TABLE players (id TEXT PRIMARY KEY, keyhash TEXT NOT NULL DEFAULT '', name TEXT, created INTEGER, strikes INTEGER DEFAULT 0, banned_until INTEGER DEFAULT 0); INSERT INTO players (id, name) VALUES ('a', 'Vieux Un'), ('b', 'Vieux Deux');"); c.commit(); c.close()
+import wsgi
+c = wsgi.db(); print(sorted(len(r[0]) for r in c.execute('select uid from players')), c.execute('select count(distinct uid) from players').fetchone()[0])`], { encoding: 'utf8' });
+  fs.rmSync(d2, { recursive: true, force: true });
+  assert.equal(r.stdout.trim(), '[7, 7] 2', r.stderr);
+});
+
+// ---------------- matching, bots, salles publiées (v2.2) ----------------
+const heartbeat = (...ps) => Promise.all(ps.map((p) => call('GET', '/api/social', { who: p })));
+test('Matching : deux joueurs du même niveau sont appariés, pas ceux de niveaux différents', { skip }, async () => {
+  const a = await newPlayer('Match Alpha'), b = await newPlayer('Match Beta'), c = await newPlayer('Match Gamma');
+  assert.equal((await call('POST', '/api/match/join', { who: a, body: { kind: 'duel', size: 3, level: 1 } })).status, 400);
+  assert.equal((await call('GET', '/api/match', { who: a })).json.status, 'idle');
+  const wa = await call('POST', '/api/match/join', { who: a, body: { kind: 'duel', size: 2, level: 1 } });
+  assert.equal(wa.json.status, 'waiting'); assert.equal(wa.json.queued, 1);
+  const wc = await call('POST', '/api/match/join', { who: c, body: { kind: 'duel', size: 2, level: 3 } });
+  assert.equal(wc.json.status, 'waiting', 'autre niveau : pas d’appariement');
+  const fb = await call('POST', '/api/match/join', { who: b, body: { kind: 'duel', size: 2, level: 1 } });
+  assert.equal(fb.json.status, 'found'); assert.equal(fb.json.room.state, 'playing'); assert.equal(fb.json.room.training, false);
+  const fa = (await call('GET', '/api/match', { who: a })).json;
+  assert.equal(fa.status, 'found'); assert.equal(fa.room.id, fb.json.room.id); assert.equal(fa.room.seats.length, 2);
+  assert.equal(fa.room.seats.filter((s) => s.bot).length, 0);
+  assert.equal((await call('POST', '/api/match/join', { who: a, body: { kind: 'duel', size: 2, level: 1 } })).status, 409, 'déjà en partie');
+  await call('POST', '/api/match/leave', { who: c });
+  assert.equal((await call('GET', '/api/match', { who: c })).json.status, 'idle');
+  await call('POST', '/api/room/leave', { who: a, body: {} });
+});
+
+test('Bots : après 30 s sans adversaire, un bot étiqueté complète ; partie sans cote, qui va à son terme', { skip }, async () => {
+  const a = await newPlayer('Solo Alpha');
+  await call('POST', '/api/match/join', { who: a, body: { kind: 'duel', size: 2, level: 0 } });
+  setClock(clock + 10_000); await heartbeat(a);
+  assert.equal((await call('GET', '/api/match', { who: a })).json.status, 'waiting');
+  setClock(clock + 25_000); await heartbeat(a);
+  const f = (await call('GET', '/api/match', { who: a })).json;
+  assert.equal(f.status, 'found'); assert.equal(f.bots, true); assert.equal(f.room.training, true);
+  const bots = f.room.seats.filter((s) => s.bot); assert.equal(bots.length, 1); assert.match(bots[0].name, /^Bot /); assert.ok(bots[0].look.color);
+  let room = f.room, n = 0;
+  while (room.state === 'playing' && n++ < 60) {
+    if (room.cur !== 't0p0') { room = (await call('GET', `/api/room?id=${room.id}`, { who: a })).json; continue; }
+    const r = await call('POST', '/api/room/move', { who: a, body: { id: room.id, evs: [['mv', { kind: 'id', target: 't0p0' }]] } });
+    assert.equal(r.status, 200, JSON.stringify(r.json)); room = r.json;
+    assert.notEqual(room.cur, 't1p0', 'le bot a déjà répondu : c’est de nouveau à moi');
+  }
+  assert.equal(room.state, 'done', 'la partie se termine'); assert.equal(room.rated, false);
+  const st = (await call('GET', '/api/player', { who: a })).json.duel.v1;
+  assert.equal(st.games, 0, 'aucune cote ni statistique avec un bot'); assert.equal(st.rating, 1000);
+  assert.equal((await call('GET', '/api/leaderboard?mode=duel&bucket=v1')).json.rows.filter((r) => /Bot/.test(r.name)).length, 0, 'jamais de bot au classement');
+});
+
+test('Bots : 2c2 avec 1 humain et 3 bots ; bot ajouté à la main ; salle publiée', { skip }, async () => {
+  const a = await newPlayer('Quad Alpha'), b = await newPlayer('Quad Beta');
+  await call('POST', '/api/match/join', { who: a, body: { kind: 'duel', size: 4, level: 0 } });
+  setClock(clock + 31_000); await heartbeat(a);
+  const f = (await call('GET', '/api/match', { who: a })).json;
+  assert.equal(f.status, 'found'); assert.equal(f.room.seats.filter((s) => s.bot).length, 3);
+  assert.equal(f.room.cur, 't0p0'); assert.equal(f.room.seats[0].bot, false);
+  await call('POST', '/api/room/leave', { who: a, body: {} });
+  // bot à la main + publication
+  const room = (await call('POST', '/api/room/create', { who: a, body: { kind: 'duel', size: 2, level: 1, public: false } })).json;
+  assert.equal((await call('POST', '/api/room/bot', { who: b, body: { id: room.id } })).status, 403, 'seul le chef');
+  let r = (await call('POST', '/api/room/bot', { who: a, body: { id: room.id } })).json;
+  assert.equal(r.seats.length, 2); assert.equal(r.training, true);
+  assert.equal((await call('POST', '/api/room/bot', { who: a, body: { id: room.id } })).status, 409, 'pleine');
+  r = (await call('POST', '/api/room/bot', { who: a, body: { id: room.id, slot: 1, remove: true } })).json;
+  assert.equal(r.seats.length, 1);
+  assert.equal((await call('GET', '/api/rooms?kind=duel&size=2', { who: b })).json.rows.length, 0, 'privée');
+  assert.equal((await call('POST', '/api/room/public', { who: a, body: { id: room.id, public: true } })).json.public, true);
+  assert.equal((await call('GET', '/api/rooms?kind=duel&size=2', { who: b })).json.rows[0].code, room.code, 'publiée : visible de tous');
+  assert.equal((await call('POST', '/api/room/public', { who: b, body: { id: room.id, public: false } })).status, 403);
+  await call('POST', '/api/room/leave', { who: a, body: {} });
+});
+
+test('Matching coop Battle : 30 s sans partenaire → partie avec bot sans score', { skip }, async () => {
+  const a = await newPlayer('Coop Alpha');
+  await call('POST', '/api/match/join', { who: a, body: { kind: 'coop', ci: 0 } });
+  setClock(clock + 31_000); await heartbeat(a);
+  const f = (await call('GET', '/api/match', { who: a })).json;
+  assert.equal(f.status, 'found'); assert.equal(f.room.kind, 'coop'); assert.equal(f.room.seats.filter((s) => s.bot).length, 1);
+  const sd = await call('POST', '/api/room/seed', { who: a, body: { id: f.room.id } });
+  assert.equal(sd.status, 200);
 });

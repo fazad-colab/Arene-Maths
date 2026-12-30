@@ -8,14 +8,16 @@ import { clashWeapons, battleWeapons, forgeStore } from './forge.js';
 import { playBattle } from './battle.js';
 import * as RK from '../ranked.js';
 import { gate, openAccount } from './auth.js';
+import { openSalon, coopTeam, enterRoom } from './salon.js';
 
 const errMsg = (e) => ({ INSECURE: t('rk.badurl'), NO_SERVER: t('rk.err.nosrv'), OFFLINE: t('rk.err.offline'), TIMEOUT: t('rk.err.timeout') }[e.message] ?? e.message);
 const certOf = (w) => !!w.cert && w.certFor === RK.rkState().id;
 export const certifiedBattle = (ci) => battleWeapons(ci).filter(certOf);
 export const certifiedClash = (level) => clashWeapons().filter(certOf);
 
-let ctx = null;
-export function openRanked(c) { ctx = c ?? ctx; home(); }
+let ctx = null, lastSalon = 'battle';
+export const rankedCtx = () => ctx;
+export function openRanked(c, which) { ctx = c ?? ctx; if (which === 'battle' || which === 'clash') lastSalon = which; home(); }
 
 // ---------- accueil / connexion ----------
 async function home() {
@@ -23,7 +25,7 @@ async function home() {
   if (!st.url) return setup();
   const body = page(t('rk.title'), `<p class="fine">${esc(t('rk.connecting'))}</p>`, 'menu');
   try { await RK.health(); } catch (e) { return fail(body, e); }
-  if (!st.id) return gate();
+  if (!st.id) return gate(() => menu());
   menu();
 }
 function fail(body, e) {
@@ -48,25 +50,16 @@ function setup() {
 const RULES = ['rk.rule.1', 'rk.rule.2', 'rk.rule.3', 'rk.rule.4', 'rk.rule.5', 'rk.rule.6', 'rk.rule.7'];
 const rulesHTML = () => `<ul>${RULES.map((k) => `<li>${esc(t(k))}</li>`).join('')}</ul>`;
 
-function menu() {
-  const s = RK.rkState();
-  const body = page(t('rk.title'), `<p class="fine left">${esc(t('rk.hello', { n: s.name ?? '?' }))}</p>
-    <div class="hub">
-      <button id="rk-b" class="primary">${esc(t('rk.battle'))}</button>
-      <button id="rk-c" class="primary">${esc(t('rk.clash'))}</button>
-      <button id="rk-lb">${esc(t('rk.lb'))}</button>
-      <button id="rk-w">${esc(t('rk.weapons'))}</button>
-      <button id="rk-acc" class="ghost">${esc(t('rk.account'))}</button>
-      <button id="rk-r" class="ghost">${esc(t('rk.rules.t'))}</button>
-    </div>`, 'menu');
-  $('rk-b').onclick = pickBattle; $('rk-c').onclick = pickClash; $('rk-lb').onclick = () => board('battle');
-  $('rk-w').onclick = weaponsPage; $('rk-acc').onclick = account;
-  $('rk-r').onclick = () => { const b = page(t('rk.rules.t'), `<div class="bk">${rulesHTML()}</div><div class="row"><button id="rk-back" class="ghost">${esc(t('puz.back'))}</button></div>`, 'menu'); $('rk-back').onclick = menu; void b; };
-}
+// Chaque mode classé a son propre salon (voir salon.js) ; l'ancien menu en liste est remplacé
+const salonHooks = () => ({ pickBattle, pickClash, board, weaponsPage, account, rules });
+export function menu(which) { openSalon(typeof which === 'string' ? which : lastSalon, salonHooks()); }
+// Une invitation acceptée : on ouvre le salon du bon mode directement dans la salle de l'ami
+export function openRoom(room) { const mode = room.kind === 'duel' ? 'clash' : 'battle'; openSalon(mode, salonHooks()); enterRoom(room); }
+function rules() { const b = page(t('rk.rules.t'), `<div class="bk">${rulesHTML()}</div><div class="row"><button id="rk-back" class="ghost">${esc(t('puz.back'))}</button></div>`, 'menu'); $('rk-back').onclick = menu; void b; }
 const back = (id = 'rk-back') => { const b = $(id); if (b) b.onclick = menu; };
 
 // ---------- Battle classé ----------
-function pickBattle() {
+export function pickBattle() {
   const pr = progress(), mine = classIndex(getProfile().cls);
   const unlocked = (i) => i <= mine || (pr.battle?.[CLASSES[i - 1].id]?.stars ?? 0) > 0;
   const body = page(t('rk.battle'), `<p class="fine left">${esc(t('rk.battle.sub'))}</p>
@@ -84,7 +77,7 @@ function pickBattle() {
   };
 }
 // ---------- Clash classé ----------
-function pickClash() {
+export function pickClash() {
   let level = Math.min(3, Math.max(0, classIndex(getProfile().cls) >= 7 ? 2 : 1)), diff = 'normal';
   const body = page(t('rk.clash'), `<p class="fine left">${esc(t('rk.clash.sub'))}</p>
     <div class="seg" id="rk-lv">${[0, 1, 2, 3].map((l) => `<button data-l="${l}" class="${l === level ? 'sel' : ''}">${esc(t('lvl.' + l))}</button>`).join('')}</div>
@@ -107,7 +100,7 @@ function pickClash() {
 const alertBox = (m) => { const d = document.createElement('div'); d.className = 'goal'; d.textContent = '⚠ ' + m; const b = $('page-body'); b.prepend(d); setTimeout(() => d.remove(), 6000); };
 
 // ---------- envoi et verdict ----------
-async function send(token, rec, mode, st = null) {
+export async function send(token, rec, mode, st = null, roomId = null) {
   const body = page(t('rk.verdict'), `<div class="sh-hello"><span class="sh-bot big">🤖</span><p class="fine left">${esc(t('rk.sending'))}</p></div>`, 'menu');
   try {
     const r = await RK.submit(token, rec);
@@ -115,8 +108,9 @@ async function send(token, rec, mode, st = null) {
     if (r.verdict === 'accepted') h = `<div class="result win"><h3>✅ ${esc(t('rk.accepted'))}</h3><p class="big">+${r.points} ${esc(t('rk.pts'))}</p><p class="fine">${esc(t('rk.accepted.tx'))}</p></div>`;
     else if (r.verdict === 'review') h = `<div class="result"><h3>🕵 ${esc(t('rk.review'))}</h3><p class="fine">${esc(t('rk.review.tx'))}</p></div>`;
     else h = `<div class="result lose"><h3>⛔ ${esc(t('rk.rejected'))}</h3><p class="fine">${esc(t('rk.rejected.tx'))}</p><ul>${(r.reasons ?? []).map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>`;
-    body.innerHTML = h + lessonsHTML(st) + `<div class="row"><button id="rk-lb2" class="primary">${esc(t('rk.lb'))}</button><button id="rk-back" class="ghost">${esc(t('puz.back'))}</button></div>`;
+    body.innerHTML = h + lessonsHTML(st) + (roomId ? '<div id="rk-team"></div>' : '') + `<div class="row"><button id="rk-lb2" class="primary">${esc(t('rk.lb'))}</button><button id="rk-back" class="ghost">${esc(t('puz.back'))}</button></div>`;
     $('rk-lb2').onclick = () => board(mode); back();
+    if (roomId) coopTeam($('rk-team'), roomId);
   } catch (e) {
     body.innerHTML = `<p class="goal">⚠ ${esc(errMsg(e))}</p><p class="fine">${esc(t('rk.sendfail'))}</p><div class="row"><button id="rk-again" class="primary">${esc(t('rk.retry'))}</button><button id="rk-back" class="ghost">${esc(t('puz.back'))}</button></div>`;
     $('rk-again').onclick = () => send(token, rec, mode, st); back();
@@ -136,7 +130,7 @@ function lessonsHTML(st) {
 }
 
 // ---------- classements ----------
-async function board(mode) {
+export async function board(mode) {
   const body = page(t('rk.lb'), `<div class="seg" id="rk-tabs"><button data-m="battle" class="${mode === 'battle' ? 'sel' : ''}">${esc(t('rk.battle'))}</button><button data-m="clash" class="${mode === 'clash' ? 'sel' : ''}">${esc(t('rk.clash'))}</button></div><div id="rk-rows" class="fine">…</div><div class="row"><button id="rk-back" class="ghost">${esc(t('puz.back'))}</button></div>`, 'menu');
   back();
   body.querySelector('#rk-tabs').onclick = (e) => { const b = e.target.closest('[data-m]'); if (b) board(b.dataset.m); };
@@ -147,7 +141,7 @@ async function board(mode) {
 }
 
 // ---------- armes certifiées ----------
-function weaponsPage() {
+export function weaponsPage() {
   const p = forgeStore(), id = RK.rkState().id;
   const row = (tab, w, i) => `<div class="fg-item"><div><b>${esc(w.name)}</b> <span class="fine">⚡${w.cost}</span><br>${tab === 'clash' ? T('f(x)=' + w.src.replace(/\*/g, '\\cdot ')) : esc(w.steps.map((s) => SKILLS[s]?.tex ?? '?').join(' → '))}</div>
     <div class="fg-act">${w.cert && w.certFor === id ? '🔒✅' : `<button class="ghost" data-c="${tab}:${i}">${esc(t('rk.certify'))}</button>`}</div></div>`;
@@ -171,3 +165,4 @@ function weaponsPage() {
 
 // ---------- compte ----------
 const account = () => openAccount();
+export { rulesHTML };

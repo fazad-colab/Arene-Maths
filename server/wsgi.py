@@ -5,7 +5,7 @@ import base64, hashlib, hmac as _hmac, json, os, re, secrets, smtplib, sqlite3, 
 from email.message import EmailMessage
 from urllib.parse import parse_qs
 
-VERSION = '1.9.0'
+VERSION = '2.2.0'
 CONSENT_VERSION = '2026-12'   # version des conditions acceptées à l'inscription
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -86,6 +86,13 @@ def safe_eq(a, b):
 _ready = set()
 
 
+def _new_uid(c):
+    while True:
+        u = str(secrets.randbelow(9_000_000) + 1_000_000)
+        if not c.execute('SELECT 1 FROM players WHERE uid = ?', (u,)).fetchone():
+            return u
+
+
 def _init(c):
     c.executescript('''
       CREATE TABLE IF NOT EXISTS players (id TEXT PRIMARY KEY, keyhash TEXT NOT NULL DEFAULT '', name TEXT, created INTEGER, strikes INTEGER DEFAULT 0, banned_until INTEGER DEFAULT 0);
@@ -97,14 +104,31 @@ def _init(c):
       CREATE TABLE IF NOT EXISTS guilds (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, name_key TEXT NOT NULL UNIQUE, tag TEXT NOT NULL, motto TEXT DEFAULT '', owner TEXT, created INTEGER);
       CREATE TABLE IF NOT EXISTS guild_members (player TEXT PRIMARY KEY, guild INTEGER NOT NULL, role TEXT NOT NULL DEFAULT 'member', joined INTEGER);
       CREATE INDEX IF NOT EXISTS guild_members_g ON guild_members(guild);
+      CREATE TABLE IF NOT EXISTS rooms (id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT, kind TEXT, size INTEGER, level INTEGER DEFAULT 0, ci INTEGER, seed INTEGER, state TEXT, host TEXT, created INTEGER, started INTEGER, ended INTEGER,
+        deadline INTEGER DEFAULT 0, cur TEXT, log TEXT DEFAULT '[]', winner INTEGER, reason TEXT, ver INTEGER DEFAULT 0, public INTEGER DEFAULT 0, rated INTEGER DEFAULT 0);
+      CREATE INDEX IF NOT EXISTS rooms_code ON rooms(code);
+      CREATE TABLE IF NOT EXISTS room_members (room INTEGER NOT NULL, player TEXT NOT NULL, slot INTEGER NOT NULL, joined INTEGER, tos INTEGER DEFAULT 0, "left" INTEGER DEFAULT 0, verdict TEXT, points INTEGER, score INTEGER, PRIMARY KEY (room, player));
+      CREATE INDEX IF NOT EXISTS room_members_p ON room_members(player);
+      CREATE TABLE IF NOT EXISTS friends (a TEXT NOT NULL, b TEXT NOT NULL, since INTEGER, PRIMARY KEY (a, b));
+      CREATE INDEX IF NOT EXISTS friends_b ON friends(b);
+      CREATE TABLE IF NOT EXISTS invites (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, frm TEXT NOT NULL, "to" TEXT NOT NULL, ref INTEGER, state TEXT DEFAULT 'pending', created INTEGER, expires INTEGER);
+      CREATE INDEX IF NOT EXISTS invites_to ON invites("to", state);
+      CREATE TABLE IF NOT EXISTS queue (player TEXT PRIMARY KEY, kind TEXT NOT NULL, size INTEGER, level INTEGER, ci INTEGER, since INTEGER);
+      CREATE TABLE IF NOT EXISTS duel_stats (player TEXT NOT NULL, size INTEGER NOT NULL, rating REAL DEFAULT 1000, games INTEGER DEFAULT 0, wins INTEGER DEFAULT 0, losses INTEGER DEFAULT 0, PRIMARY KEY (player, size));
     ''')
     have = {r[1] for r in c.execute('PRAGMA table_info(players)')}
     for col, typ in (('pseudo_key', 'TEXT'), ('code_hash', 'TEXT'), ('email', 'TEXT'), ('fails', 'INTEGER DEFAULT 0'), ('locked_until', 'INTEGER DEFAULT 0'),
-                     ('rec_hash', 'TEXT'), ('rec_until', 'INTEGER DEFAULT 0'), ('rec_tries', 'INTEGER DEFAULT 0'), ('consent_v', 'TEXT'), ('consent_at', 'INTEGER')):
+                     ('rec_hash', 'TEXT'), ('rec_until', 'INTEGER DEFAULT 0'), ('rec_tries', 'INTEGER DEFAULT 0'), ('consent_v', 'TEXT'), ('consent_at', 'INTEGER'), ('look', 'TEXT'), ('uid', 'TEXT'), ('seen', 'INTEGER DEFAULT 0')):
         if col not in have:
             c.execute('ALTER TABLE players ADD COLUMN %s %s' % (col, typ))
+    for tbl, col, typ in (('room_members', 'bot', 'TEXT'), ('rooms', 'bdiff', "TEXT DEFAULT 'facile'")):
+        if col not in {r[1] for r in c.execute('PRAGMA table_info(%s)' % tbl)}:
+            c.execute('ALTER TABLE %s ADD COLUMN %s %s' % (tbl, col, typ))
     c.execute('CREATE UNIQUE INDEX IF NOT EXISTS players_pseudo ON players(pseudo_key) WHERE pseudo_key IS NOT NULL')
     c.execute('CREATE INDEX IF NOT EXISTS players_email ON players(email)')
+    for r in c.execute("SELECT id FROM players WHERE uid IS NULL").fetchall():
+        c.execute('UPDATE players SET uid = ? WHERE id = ?', (_new_uid(c), r[0]))
+    c.execute('CREATE UNIQUE INDEX IF NOT EXISTS players_uid ON players(uid) WHERE uid IS NOT NULL')
     # anciennes identités anonymes (v1.5 à v1.6) : leur clé devient une session
     c.execute("INSERT OR IGNORE INTO sessions (sid, player, keyhash, created, last) SELECT 'legacy-' || id, id, keyhash, created, created FROM players WHERE keyhash != ''")
     c.commit()
@@ -335,8 +359,8 @@ def r_signup(x):
         return 409, {'error': 'Cet e-mail est déjà utilisé par %d comptes.' % MAX_PER_EMAIL}
     pid = secrets.token_hex(16)
     try:
-        x.c.execute("INSERT INTO players (id, keyhash, name, pseudo_key, code_hash, email, created, consent_v, consent_at) VALUES (?,'',?,?,?,?,?,?,?)",
-                    (pid, name, pseudo_key(name), hash_code(b['code']), email, NOW(), CONSENT_VERSION, NOW()))
+        x.c.execute("INSERT INTO players (id, keyhash, name, pseudo_key, code_hash, email, created, consent_v, consent_at, uid) VALUES (?,'',?,?,?,?,?,?,?,?)",
+                    (pid, name, pseudo_key(name), hash_code(b['code']), email, NOW(), CONSENT_VERSION, NOW(), _new_uid(x.c)))
         x.c.commit()
     except sqlite3.IntegrityError as e:
         if 'pseudo' not in str(e):
@@ -440,6 +464,14 @@ def r_delete(x):
         return err
     pid = x.player['id']
     leave_guild(x.c, pid)
+    room = active_room(x.c, pid)
+    if room:
+        leave_room(x.c, room, pid)
+    for t in ('room_members', 'duel_stats'):
+        x.c.execute('DELETE FROM %s WHERE player = ?' % t, (pid,))
+    x.c.execute('DELETE FROM friends WHERE a = ? OR b = ?', (pid, pid))
+    x.c.execute('DELETE FROM queue WHERE player = ?', (pid,))
+    x.c.execute('DELETE FROM invites WHERE frm = ? OR "to" = ?', (pid, pid))
     for t in ('games', 'issued'):
         x.c.execute('DELETE FROM %s WHERE player = ?' % t, (pid,))
     x.c.execute('DELETE FROM sessions WHERE player = ?', (pid,))
@@ -532,6 +564,8 @@ def r_submit(x):
     def reject(reasons):
         x.c.execute('INSERT INTO games (player, mode, bucket, seed, verdict, points, result, flags, reasons, created) VALUES (?,?,?,?,?,?,?,?,?,?)', (pid, P['m'], '-', P['s'], 'rejected', 0, '{}', '[]', json.dumps(reasons[:6]), t))
         x.c.execute('UPDATE players SET strikes = strikes + 1 WHERE id = ?', (pid,))
+        if P.get('r'):
+            coop_report(x.c, P['r'], pid, 'rejected', 0, None)
         if x.c.execute('SELECT strikes FROM players WHERE id = ?', (pid,)).fetchone()['strikes'] >= 5:
             x.c.execute('UPDATE players SET banned_until = ?, strikes = 0 WHERE id = ?', (t + 86_400_000, pid))
         x.c.commit()
@@ -561,11 +595,17 @@ def r_submit(x):
     verdict = 'review' if sev >= 4 else 'accepted'
     x.c.execute('INSERT INTO games (player, mode, bucket, seed, verdict, points, result, flags, reasons, created) VALUES (?,?,?,?,?,?,?,?,?,?)', (pid, P['m'], bucket, P['s'], verdict, v['points'], json.dumps(v['result']), json.dumps(v['flags']), '[]', t))
     x.c.commit()
+    if P.get('r'):
+        coop_report(x.c, P['r'], pid, verdict, v['points'], v['result'])
     return 200, {'verdict': verdict, 'points': v['points'], 'result': v['result'], 'flags': len(v['flags'])}
 
 
 def r_board(x):
     mode, bucket = x.q.get('mode', [None])[0], x.q.get('bucket', [None])[0]
+    if mode == 'duel':
+        size = 4 if bucket == 'v2' else 2
+        rows = x.c.execute('SELECT p.name AS name, d.rating AS points FROM duel_stats d JOIN players p ON p.id = d.player WHERE d.size = ? AND d.games > 0 ORDER BY d.rating DESC, d.wins DESC LIMIT 50', (size,)).fetchall()
+        return 200, {'mode': mode, 'bucket': bucket, 'rows': [{'rank': i + 1, 'name': r['name'], 'points': round(r['points'])} for i, r in enumerate(rows)]}
     if mode not in ('battle', 'clash'):
         return 400, {'error': 'Mode inconnu.'}
     if bucket:
@@ -580,7 +620,7 @@ def r_me(x):
 
     def mine(m):
         return [dict(r) for r in x.c.execute("SELECT bucket, MAX(points) AS best, COUNT(*) AS games FROM games WHERE player = ? AND mode = ? AND verdict = 'accepted' GROUP BY bucket", (p['id'], m)).fetchall()]
-    return 200, {'id': p['id'], 'name': p['name'], 'email': mask_email(p['email']), 'mail': mail_ready(), 'strikes': p['strikes'], 'banned': p['banned_until'] > NOW(), 'battle': mine('battle'), 'clash': mine('clash')}
+    return 200, {'id': p['id'], 'uid': p['uid'], 'name': p['name'], 'email': mask_email(p['email']), 'mail': mail_ready(), 'strikes': p['strikes'], 'banned': p['banned_until'] > NOW(), 'battle': mine('battle'), 'clash': mine('clash')}
 
 
 # ---- statistiques publiques et guildes (v1.9) ----
@@ -620,10 +660,15 @@ def r_player(x):
     if not p:
         return 404, {'error': 'Joueur introuvable.'}
     pid = p['id']
-    out = {'name': p['name'], 'since': time.strftime('%Y-%m', time.gmtime((p['created'] or 0) / 1000)), 'self': pid == x.player['id']}
+    out = {'name': p['name'], 'uid': p['uid'], 'since': time.strftime('%Y-%m', time.gmtime((p['created'] or 0) / 1000)), 'self': pid == x.player['id']}
     allp = points_by_player(x.c)
     week = points_by_player(x.c, NOW() - WEEK_MS)
     out['points'], out['weekly'] = allp.get(pid, 0), week.get(pid, 0)
+    out['look'] = look_json(p['look'])
+    out['duel'] = {}
+    for sz, key in ((2, 'v1'), (4, 'v2')):
+        d = x.c.execute('SELECT rating, games, wins FROM duel_stats WHERE player = ? AND size = ?', (pid, sz)).fetchone()
+        out['duel'][key] = {'rating': round(d['rating']), 'games': d['games'], 'wins': d['wins']} if d else {'rating': 1000, 'games': 0, 'wins': 0}
     out['rank'] = 1 + sum(1 for v in allp.values() if v > out['points']) if out['points'] else None
     for m in ('battle', 'clash'):
         pm = points_by_player(x.c, 0, m)
@@ -646,8 +691,8 @@ def r_player(x):
 
 def _guild_row(c, gid, allp, week):
     g = c.execute('SELECT * FROM guilds WHERE id = ?', (gid,)).fetchone()
-    mem = c.execute('SELECT m.player, m.role, m.joined, p.name FROM guild_members m JOIN players p ON p.id = m.player WHERE m.guild = ? ORDER BY m.role = \'owner\' DESC, m.joined', (gid,)).fetchall()
-    members = [{'name': r['name'], 'role': r['role'], 'weekly': week.get(r['player'], 0), 'points': allp.get(r['player'], 0)} for r in mem]
+    mem = c.execute('SELECT m.player, m.role, m.joined, p.name, p.look, p.uid FROM guild_members m JOIN players p ON p.id = m.player WHERE m.guild = ? ORDER BY m.role = \'owner\' DESC, m.joined', (gid,)).fetchall()
+    members = [{'name': r['name'], 'uid': r['uid'], 'role': r['role'], 'weekly': week.get(r['player'], 0), 'points': allp.get(r['player'], 0), 'look': look_json(r['look'])} for r in mem]
     members.sort(key=lambda m: (m['role'] != 'owner', -m['weekly'], -m['points']))
     return {'id': g['id'], 'name': g['name'], 'tag': g['tag'], 'motto': g['motto'] or '', 'count': len(members), 'max': GUILD_MAX,
             'weekly': sum(m['weekly'] for m in members), 'points': sum(m['points'] for m in members), 'members': members}
@@ -766,6 +811,868 @@ def r_decide(x):
     return 200, {'ok': cur.rowcount == 1}
 
 
+# ---- avatar synchronisé (v2.0) : seulement l'apparence (couleur + tenue), rien de privé ----
+LOOK_SLOTS = ('head', 'face', 'top', 'bottom', 'socks', 'shoes', 'cape')
+ITEM_RE = re.compile(r'^[a-z0-9_]{1,24}$')
+
+
+def clean_look(d):
+    if not isinstance(d, dict) or not isinstance(d.get('color'), str) or not re.fullmatch(r'#[0-9a-fA-F]{6}', d['color']):
+        return None
+    o = d.get('outfit')
+    if o is None:
+        o = {}
+    if not isinstance(o, dict):
+        return None
+    return {'color': d['color'].lower(), 'outfit': {k: o[k] for k in LOOK_SLOTS if isinstance(o.get(k), str) and ITEM_RE.match(o[k])}}
+
+
+def look_json(raw):
+    try:
+        return json.loads(raw) if raw else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def r_look(x):
+    lk = clean_look(x.body)
+    if lk is None:
+        return 400, {'error': 'Apparence invalide.'}
+    x.c.execute('UPDATE players SET look = ? WHERE id = ?', (json.dumps(lk, separators=(',', ':')), x.player['id']))
+    x.c.commit()
+    return 200, {'ok': True, 'look': lk}
+
+
+# ---- salles en ligne (v2.0) : duels Clash 1c1 / 2c2 arbitrés par le serveur, Battle en coopération ----
+TURN_SECONDS = (90, 70, 55, 45)
+GRACE_MS = 6000
+START_GRACE_MS = 12_000
+MAX_TIMEOUTS = 3          # trois tours manqués d'affilée = forfait
+OPEN_TTL = 30 * 60_000
+COOP_TTL = 60 * 60_000
+CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+
+
+def turn_ms(level):
+    return TURN_SECONDS[level] * 1000 + GRACE_MS
+
+
+def get_room(c, rid):
+    return c.execute('SELECT * FROM rooms WHERE id = ?', (rid,)).fetchone()
+
+
+def room_seats(c, rid):
+    return c.execute('SELECT m.*, COALESCE(p.name, m.bot) AS name, p.look AS look FROM room_members m LEFT JOIN players p ON p.id = m.player WHERE m.room = ? ORDER BY m.slot', (rid,)).fetchall()
+
+
+def active_room(c, pid):
+    return c.execute("SELECT r.* FROM rooms r JOIN room_members m ON m.room = r.id WHERE m.player = ? AND r.state IN ('open', 'playing') ORDER BY r.id DESC LIMIT 1", (pid,)).fetchone()
+
+
+def cleanup_rooms(c):
+    t = NOW()
+    old = [r['id'] for r in c.execute("SELECT id FROM rooms WHERE (state = 'open' AND created < ?) OR (state = 'playing' AND kind = 'coop' AND started < ?) OR (state = 'playing' AND kind = 'duel' AND deadline < ?)", (t - OPEN_TTL, t - COOP_TTL, t - 3_600_000)).fetchall()]
+    for rid in old:
+        r = get_room(c, rid)
+        if r['state'] == 'open':
+            c.execute('DELETE FROM room_members WHERE room = ?', (rid,))
+            c.execute('DELETE FROM rooms WHERE id = ?', (rid,))
+        else:
+            c.execute("UPDATE rooms SET state = 'done', ended = ?, reason = 'expired' WHERE id = ?", (t, rid))
+    c.commit()
+
+
+def duel_cfg(c, room):
+    seats = room_seats(c, room['id'])
+    names = [''] * room['size']
+    for s in seats:
+        if 0 <= s['slot'] < room['size']:
+            names[s['slot']] = s['name']
+    return {'level': room['level'], 'seed': room['seed'], 'size': room['size'], 'names': names}
+
+
+def elo_update(c, room, winner):
+    """Cote Elo par format (1c1 / 2c2). Pas de changement si le même duo s'est déjà affronté 3 fois en 24 h (anti-échange de victoires)."""
+    seats = room_seats(c, room['id'])
+    if winner not in (0, 1) or len(seats) != room['size'] or any(s['bot'] for s in seats):
+        return 0   # entraînement avec bots : aucune cote
+    t = NOW()
+    teams = {0: [s['player'] for s in seats if s['slot'] % 2 == 0], 1: [s['player'] for s in seats if s['slot'] % 2 == 1]}
+    recent = c.execute("SELECT id FROM rooms WHERE kind = 'duel' AND state = 'done' AND rated = 1 AND ended > ? AND id != ?", (t - 86_400_000, room['id'])).fetchall()
+    pairs = {}
+    for r in recent:
+        ss = c.execute('SELECT player, slot FROM room_members WHERE room = ?', (r['id'],)).fetchall()
+        for a in ss:
+            for b in ss:
+                if a['slot'] % 2 == 0 and b['slot'] % 2 == 1:
+                    k = (a['player'], b['player'])
+                    pairs[k] = pairs.get(k, 0) + 1
+    for a in teams[0]:
+        for b in teams[1]:
+            if pairs.get((a, b), 0) + pairs.get((b, a), 0) >= 3:
+                return 0
+
+    def rating(p):
+        r = c.execute('SELECT rating FROM duel_stats WHERE player = ? AND size = ?', (p, room['size'])).fetchone()
+        return r['rating'] if r else 1000.0
+    avg = {k: sum(rating(p) for p in v) / max(1, len(v)) for k, v in teams.items()}
+    for k in (0, 1):
+        exp = 1 / (1 + 10 ** ((avg[1 - k] - avg[k]) / 400))
+        res = 1.0 if winner == k else 0.0
+        for p in teams[k]:
+            r0 = rating(p)
+            c.execute('INSERT OR IGNORE INTO duel_stats (player, size, rating, games, wins, losses) VALUES (?,?,1000,0,0,0)', (p, room['size']))
+            c.execute('UPDATE duel_stats SET rating = ?, games = games + 1, wins = wins + ?, losses = losses + ? WHERE player = ? AND size = ?', (round(r0 + 24 * (res - exp), 1), int(res), int(1 - res), p, room['size']))
+    return 1
+
+
+def finish_duel(c, room, winner, reason, summary=None):
+    rated = 0
+    if winner in (0, 1):
+        rated = elo_update(c, room, winner)
+    elif winner == -1:
+        for s in [q for q in room_seats(c, room['id']) if not q['bot']]:
+            c.execute('INSERT OR IGNORE INTO duel_stats (player, size, rating, games, wins, losses) VALUES (?,?,1000,0,0,0)', (s['player'], room['size']))
+            c.execute('UPDATE duel_stats SET games = games + 1 WHERE player = ? AND size = ?', (s['player'], room['size']))
+    c.execute("UPDATE rooms SET state = 'done', winner = ?, ended = ?, reason = ?, rated = ?, cur = NULL, ver = ver + 1 WHERE id = ?", (winner, NOW(), reason, rated, room['id']))
+    c.commit()
+
+
+def duel_apply(c, room, entries):
+    """Valide les entrées avec le moteur (rejeu complet côté Node), enregistre le journal. Renvoie (ok, message, résumé)."""
+    log = json.loads(room['log'])
+    cfg = duel_cfg(c, room)
+    new = log + entries
+    res = bridge({'op': 'pvp', 'cfg': cfg, 'log': new})
+    if res.get('error'):
+        return False, res['error'], None
+    if not res.get('ok'):
+        return False, res.get('reason', 'Coup refusé.'), None
+    t = NOW()
+    ended = res.get('done')
+    cur = None if ended else res.get('wait')
+    deadline = 0 if ended else t + turn_ms(room['level'])
+    cur_row = c.execute("UPDATE rooms SET log = ?, ver = ver + 1, cur = ?, deadline = ? WHERE id = ? AND ver = ?", (json.dumps(new, separators=(',', ':')), cur, deadline, room['id'], room['ver']))
+    if cur_row.rowcount != 1:
+        c.rollback()
+        return False, 'Un autre coup vient d’être joué : réessaie.', None
+    c.commit()
+    if ended:
+        room = get_room(c, room['id'])
+        finish_duel(c, room, res.get('winner'), 'normal')
+    return True, '', res
+
+
+def process_timeouts(c, room):
+    for _ in range(4):
+        room = get_room(c, room['id'])
+        if not room or room['state'] != 'playing' or room['kind'] != 'duel' or not room['cur'] or NOW() <= room['deadline']:
+            return room
+        actor = room['cur']
+        slot = int(actor[3]) * 2 + int(actor[1])
+        m = c.execute('SELECT * FROM room_members WHERE room = ? AND slot = ?', (room['id'], slot)).fetchone()
+        if m and m['bot']:
+            bot_play(c, room)
+            continue
+        tos = (m['tos'] if m else MAX_TIMEOUTS) + 1
+        if not m or tos >= MAX_TIMEOUTS:
+            finish_duel(c, room, 1 - (slot % 2), 'forfeit')
+            return get_room(c, room['id'])
+        c.execute('UPDATE room_members SET tos = ? WHERE room = ? AND slot = ?', (tos, room['id'], slot))
+        c.commit()
+        ok, _msg, _res = duel_apply(c, room, [{'a': actor, 'ev': ['mv', {'kind': 'id', 'target': actor}], 'to': 1}])
+        if not ok:
+            return get_room(c, room['id'])
+    return get_room(c, room['id'])
+
+
+# ---- bots d'entraînement (v2.2) : ils complètent une partie, ne rapportent aucune cote et sont toujours signalés « Bot » ----
+BOT_NAMES = ['Euclide', 'Gauss', 'Noether', 'Euler', 'Fermat', 'Riemann', 'Cantor', 'Hypatie', 'Pascal', 'Fibonacci', 'Galois', 'Ramanujan']
+BOT_COLORS = ['#38bdf8', '#a78bfa', '#34d399', '#fbbf24', '#f472b6', '#fb923c']
+MATCH_WAIT_MS = 30_000
+
+
+def bot_look(name):
+    return {'color': BOT_COLORS[sum(ord(ch) for ch in str(name)) % len(BOT_COLORS)], 'outfit': {}}
+
+
+def bot_name(c, rid):
+    used = {s['bot'] for s in c.execute('SELECT bot FROM room_members WHERE room = ? AND bot IS NOT NULL', (rid,)).fetchall()}
+    for n in BOT_NAMES:
+        if 'Bot ' + n not in used:
+            return 'Bot ' + n
+    return 'Bot %d' % (len(used) + 1)
+
+
+def bot_diff_for(c, humans):
+    """Les nouveaux joueurs affrontent d'abord des bots faciles ; ils montent en force avec l'expérience."""
+    for pid in humans:
+        g = c.execute('SELECT COALESCE(SUM(games), 0) FROM duel_stats WHERE player = ?', (pid,)).fetchone()[0]
+        if g < 5:
+            return 'facile'
+    return 'normal'
+
+
+def add_bot(c, rid, slot):
+    c.execute('INSERT INTO room_members (room, player, slot, joined, tos, "left", bot) VALUES (?,?,?,?,0,0,?)', (rid, 'bot-' + secrets.token_hex(4), slot, NOW(), bot_name(c, rid)))
+
+
+def bot_play(c, room):
+    """Fait jouer les bots tant que c'est à l'un d'eux de jouer (au plus 6 coups d'affilée)."""
+    for _ in range(6):
+        room = get_room(c, room['id'])
+        if not room or room['state'] != 'playing' or room['kind'] != 'duel' or not room['cur']:
+            return room
+        actor = room['cur']
+        slot = int(actor[3]) * 2 + int(actor[1])
+        m = c.execute('SELECT bot FROM room_members WHERE room = ? AND slot = ?', (room['id'], slot)).fetchone()
+        if not m or not m['bot']:
+            return room
+        log = json.loads(room['log'])
+        res = bridge({'op': 'pvp_bot', 'cfg': duel_cfg(c, room), 'log': log, 'diff': room['bdiff'] or 'facile'})
+        evs = res.get('evs') if res.get('ok') else None
+        ok = False
+        if evs:
+            ok, _msg, _r = duel_apply(c, room, [{'a': actor, 'ev': ev} for ev in evs])
+        if not ok:   # repli : le bot passe son tour (coup « id »)
+            ok, _msg, _r = duel_apply(c, get_room(c, room['id']), [{'a': actor, 'ev': ['mv', {'kind': 'id', 'target': actor}]}])
+            if not ok:
+                return get_room(c, room['id'])
+    return get_room(c, room['id'])
+
+
+def room_view(c, room, me_id, since=0):
+    seats = room_seats(c, room['id'])
+    t = NOW()
+    out = {'id': room['id'], 'code': room['code'], 'kind': room['kind'], 'size': room['size'], 'level': room['level'], 'ci': room['ci'], 'state': room['state'], 'public': bool(room['public']),
+           'host': room['host'] == me_id, 'reason': room['reason'], 'winner': room['winner'], 'ver': room['ver'],
+           'seats': [{'slot': s['slot'], 'name': s['name'], 'me': s['player'] == me_id, 'host': s['player'] == room['host'], 'look': bot_look(s['name']) if s['bot'] else look_json(s['look']), 'bot': bool(s['bot']), 'status': s['verdict'] or ('left' if s['left'] else None)} for s in seats]}
+    out['training'] = any(s['bot'] for s in seats)
+    me = next((s for s in seats if s['player'] == me_id), None)
+    out['mySlot'] = me['slot'] if me else None
+    if room['kind'] == 'duel':
+        log = json.loads(room['log'])
+        since = max(0, min(int(since), len(log)))
+        out.update({'seed': room['seed'] if room['state'] != 'open' else None, 'n': len(log), 'log': log[since:], 'cur': room['cur'], 'left_ms': max(0, room['deadline'] - t) if room['state'] == 'playing' else 0,
+                    'rated': bool(room['rated']), 'turn_ms': turn_ms(room['level'])})
+        if room['state'] == 'done':
+            ratings = {}
+            for s in seats:
+                r = c.execute('SELECT rating FROM duel_stats WHERE player = ? AND size = ?', (s['player'], room['size'])).fetchone()
+                ratings[s['slot']] = r['rating'] if r else 1000.0
+            out['ratings'] = ratings
+    else:
+        tot = sum((s['points'] or 0) for s in seats)
+        out.update({'total': tot, 'results': [{'slot': s['slot'], 'name': s['name'], 'verdict': s['verdict'], 'points': s['points'] or 0, 'score': s['score'] or 0} for s in seats]})
+    return out
+
+
+def _slot_free(c, rid, slot):
+    return not c.execute('SELECT 1 FROM room_members WHERE room = ? AND slot = ?', (rid, slot)).fetchone()
+
+
+def r_room_create(x):
+    pid = x.player['id']
+    if limited('room:' + pid, 12, 60_000):
+        return 429, {'error': 'Trop de salles créées : attends un instant.'}
+    cleanup_rooms(x.c)
+    kind = x.body.get('kind')
+    size = x.body.get('size', 2)
+    if kind == 'duel':
+        if size not in (2, 4) or not isinstance(size, int) or isinstance(size, bool):
+            return 400, {'error': 'Format invalide (1c1 ou 2c2).'}
+        level = x.body.get('level', 1)
+        if not isinstance(level, int) or isinstance(level, bool) or not 0 <= level <= 3:
+            return 400, {'error': 'Niveau invalide.'}
+        ci = None
+    elif kind == 'coop':
+        size, level = 2, 0
+        ci = x.body.get('ci')
+        if not isinstance(ci, int) or isinstance(ci, bool) or not 0 <= ci <= 9:
+            return 400, {'error': 'Classe invalide.'}
+    else:
+        return 400, {'error': 'Type de salle inconnu.'}
+    cur = active_room(x.c, pid)
+    if cur:
+        if cur['state'] == 'playing':
+            return 409, {'error': 'Tu as déjà une partie en cours.', 'room': cur['id']}
+        leave_room(x.c, cur, pid)
+    for _ in range(20):
+        code = ''.join(secrets.choice(CODE_CHARS) for _ in range(5))
+        if not x.c.execute("SELECT 1 FROM rooms WHERE code = ? AND state != 'done'", (code,)).fetchone():
+            break
+    cu = x.c.execute('INSERT INTO rooms (code, kind, size, level, ci, state, host, created, public, log, ver, rated) VALUES (?,?,?,?,?,?,?,?,?,?,0,0)',
+                     (code, kind, size, level, ci, 'open', pid, NOW(), 1 if x.body.get('public') else 0, '[]'))
+    rid = cu.lastrowid
+    x.c.execute('INSERT INTO room_members (room, player, slot, joined, tos, "left") VALUES (?,?,0,?,0,0)', (rid, pid, NOW()))
+    x.c.commit()
+    return 200, room_view(x.c, get_room(x.c, rid), pid)
+
+
+def leave_room(c, room, pid):
+    rid = room['id']
+    if room['state'] == 'open':
+        c.execute('DELETE FROM room_members WHERE room = ? AND player = ?', (rid, pid))
+        rest = c.execute('SELECT player FROM room_members WHERE room = ? ORDER BY joined LIMIT 1', (rid,)).fetchone()
+        if not rest:
+            c.execute('DELETE FROM rooms WHERE id = ?', (rid,))
+        elif room['host'] == pid:
+            c.execute('UPDATE rooms SET host = ? WHERE id = ?', (rest['player'], rid))
+    elif room['state'] == 'playing':
+        if room['kind'] == 'duel':
+            m = c.execute('SELECT slot FROM room_members WHERE room = ? AND player = ?', (rid, pid)).fetchone()
+            if m:
+                finish_duel(c, room, 1 - (m['slot'] % 2), 'forfeit')
+        else:
+            c.execute('UPDATE room_members SET "left" = 1 WHERE room = ? AND player = ? AND verdict IS NULL', (rid, pid))
+            coop_check(c, rid)
+    c.commit()
+
+
+def r_room_join(x):
+    pid = x.player['id']
+    if limited('roomj:' + pid, 30, 60_000):
+        return 429, {'error': 'Trop d’essais : attends un instant.'}
+    cleanup_rooms(x.c)
+    code = str(x.body.get('code', '')).strip().upper()
+    room = x.c.execute("SELECT * FROM rooms WHERE code = ? AND state != 'done' ORDER BY id DESC", (code,)).fetchone() if code else (get_room(x.c, x.body['id']) if isinstance(x.body.get('id'), int) else None)
+    if not room or room['state'] != 'open':
+        return 404, {'error': 'Salle introuvable, déjà lancée ou fermée.'}
+    seats = room_seats(x.c, room['id'])
+    if any(s['player'] == pid for s in seats):
+        return 200, room_view(x.c, room, pid)
+    cur = active_room(x.c, pid)
+    if cur:
+        if cur['state'] == 'playing':
+            return 409, {'error': 'Tu as déjà une partie en cours.', 'room': cur['id']}
+        leave_room(x.c, cur, pid)
+    want = x.body.get('slot')
+    free = [s for s in range(room['size']) if _slot_free(x.c, room['id'], s)]
+    if not free:
+        return 409, {'error': 'Salle pleine.'}
+    if isinstance(want, int) and not isinstance(want, bool):
+        if want not in free:
+            return 409, {'error': 'Cette place est prise.'}
+        slot = want
+    else:
+        slot = free[0]
+    x.c.execute('INSERT INTO room_members (room, player, slot, joined, tos, "left") VALUES (?,?,?,?,0,0)', (room['id'], pid, slot, NOW()))
+    x.c.commit()
+    return 200, room_view(x.c, get_room(x.c, room['id']), pid)
+
+
+def r_room_seat(x):
+    pid = x.player['id']
+    room = get_room(x.c, x.body.get('id')) if isinstance(x.body.get('id'), int) else None
+    slot = x.body.get('slot')
+    if not room or room['state'] != 'open' or not isinstance(slot, int) or isinstance(slot, bool) or not 0 <= slot < room['size']:
+        return 400, {'error': 'Place invalide.'}
+    if not x.c.execute('SELECT 1 FROM room_members WHERE room = ? AND player = ?', (room['id'], pid)).fetchone():
+        return 403, {'error': 'Tu n’es pas dans cette salle.'}
+    if not _slot_free(x.c, room['id'], slot):
+        return 409, {'error': 'Cette place est prise.'}
+    x.c.execute('UPDATE room_members SET slot = ? WHERE room = ? AND player = ?', (slot, room['id'], pid))
+    x.c.commit()
+    return 200, room_view(x.c, get_room(x.c, room['id']), pid)
+
+
+def r_room_leave(x):
+    room = active_room(x.c, x.player['id'])
+    if room:
+        leave_room(x.c, room, x.player['id'])
+    return 200, {'ok': True}
+
+
+def r_room_start(x):
+    pid = x.player['id']
+    room = get_room(x.c, x.body.get('id')) if isinstance(x.body.get('id'), int) else None
+    if not room or room['host'] != pid:
+        return 403, {'error': 'Seul le chef de la salle peut lancer.'}
+    if room['state'] != 'open':
+        return 409, {'error': 'La partie est déjà lancée.'}
+    n = x.c.execute('SELECT COUNT(*) n FROM room_members WHERE room = ?', (room['id'],)).fetchone()['n']
+    if room['kind'] == 'duel' and n != room['size']:
+        return 409, {'error': 'Il manque des joueurs (%d/%d).' % (n, room['size'])}
+    if room['kind'] == 'coop' and n < 2:
+        return 409, {'error': 'Il faut être deux pour une partie en coopération.'}
+    t = NOW()
+    seed = secrets.randbits(32)
+    cur = 't0p0' if room['kind'] == 'duel' else None
+    dl = t + turn_ms(room['level']) + START_GRACE_MS if room['kind'] == 'duel' else 0
+    x.c.execute("UPDATE rooms SET state = 'playing', seed = ?, started = ?, cur = ?, deadline = ?, ver = ver + 1, bdiff = ? WHERE id = ? AND state = 'open'", (seed, t, cur, dl, bot_diff_for(x.c, [r['player'] for r in x.c.execute('SELECT player FROM room_members WHERE room = ? AND bot IS NULL', (room['id'],))]), room['id']))
+    x.c.commit()
+    if room['kind'] == 'duel':
+        bot_play(x.c, get_room(x.c, room['id']))
+    return 200, room_view(x.c, get_room(x.c, room['id']), pid)
+
+
+def r_room_list(x):
+    cleanup_rooms(x.c)
+    kind = x.q.get('kind', ['duel'])[0]
+    try:
+        size = int(x.q.get('size', ['2'])[0])
+    except ValueError:
+        size = 2
+    rows = x.c.execute("SELECT r.*, (SELECT COUNT(*) FROM room_members m WHERE m.room = r.id) AS n, (SELECT p.name FROM players p WHERE p.id = r.host) AS hostname FROM rooms r WHERE r.state = 'open' AND r.public = 1 AND r.kind = ? AND r.size = ? ORDER BY r.created DESC LIMIT 12", (kind, size)).fetchall()
+    return 200, {'rows': [{'id': r['id'], 'code': r['code'], 'host': r['hostname'], 'n': r['n'], 'size': r['size'], 'level': r['level'], 'ci': r['ci']} for r in rows if r['n'] < r['size']]}
+
+
+def r_room(x):
+    pid = x.player['id']
+    if limited('poll:' + pid, 90, 60_000):
+        return 429, {'error': 'Trop de requêtes.'}
+    try:
+        rid = int(x.q.get('id', [''])[0])
+        since = int(x.q.get('since', ['0'])[0])
+    except ValueError:
+        return 400, {'error': 'Salle invalide.'}
+    room = get_room(x.c, rid)
+    if not room or not x.c.execute('SELECT 1 FROM room_members WHERE room = ? AND player = ?', (rid, pid)).fetchone():
+        return 404, {'error': 'Salle introuvable.'}
+    if room['state'] == 'playing' and room['kind'] == 'duel':
+        room = process_timeouts(x.c, room)
+        room = bot_play(x.c, room) or room
+    elif room['state'] == 'playing' and room['kind'] == 'coop':
+        coop_check(x.c, rid)
+        room = get_room(x.c, rid)
+    return 200, room_view(x.c, room, pid, since)
+
+
+def r_room_mine(x):
+    room = active_room(x.c, x.player['id'])
+    if room and room['state'] == 'playing' and room['kind'] == 'duel':
+        room = process_timeouts(x.c, room)
+        room = bot_play(x.c, room) or room
+    if room and room['state'] in ('open', 'playing'):
+        return 200, {'room': room_view(x.c, room, x.player['id'])}
+    return 200, {'room': None}
+
+
+def r_room_move(x):
+    pid = x.player['id']
+    room = get_room(x.c, x.body.get('id')) if isinstance(x.body.get('id'), int) else None
+    evs = x.body.get('evs')
+    if not room or room['kind'] != 'duel' or not isinstance(evs, list) or not 1 <= len(evs) <= 3:
+        return 400, {'error': 'Coup invalide.'}
+    m = x.c.execute('SELECT * FROM room_members WHERE room = ? AND player = ?', (room['id'], pid)).fetchone()
+    if not m:
+        return 403, {'error': 'Tu n’es pas dans cette salle.'}
+    if room['state'] != 'playing':
+        return 409, {'error': 'La partie n’est pas en cours.', 'state': room['state']}
+    actor = 't%dp%d' % (m['slot'] % 2, m['slot'] // 2)
+    if room['cur'] != actor:
+        return 409, {'error': 'Ce n’est pas ton tour.'}
+    if not isinstance(evs[-1], list) or not evs[-1] or evs[-1][0] != 'mv':
+        return 400, {'error': 'Il faut finir par un coup.'}
+    ok, msg, res = duel_apply(x.c, room, [{'a': actor, 'ev': ev} for ev in evs])
+    if not ok:
+        return 400, {'error': msg}
+    x.c.execute('UPDATE room_members SET tos = 0 WHERE room = ? AND player = ?', (room['id'], pid))
+    x.c.commit()
+    bot_play(x.c, get_room(x.c, room['id']))
+    return 200, room_view(x.c, get_room(x.c, room['id']), pid, int(x.body.get('since', 0)) if isinstance(x.body.get('since'), int) else 0)
+
+
+def r_room_seed(x):
+    pid = x.player['id']
+    room = get_room(x.c, x.body.get('id')) if isinstance(x.body.get('id'), int) else None
+    if not room or room['kind'] != 'coop' or room['state'] != 'playing':
+        return 404, {'error': 'Partie en coopération introuvable.'}
+    m = x.c.execute('SELECT * FROM room_members WHERE room = ? AND player = ?', (room['id'], pid)).fetchone()
+    if not m or m['left']:
+        return 403, {'error': 'Tu n’es pas dans cette partie.'}
+    if m['verdict']:
+        return 409, {'error': 'Ta partie est déjà envoyée.'}
+    t = NOW()
+    nonce = secrets.token_urlsafe(6)
+    params = {'ci': room['ci']}
+    payload = {'p': pid, 'm': 'battle', 'a': params, 's': room['seed'], 'i': t, 'n': nonce, 'r': room['id']}
+    b = b64u(json.dumps(payload, separators=(',', ':')).encode())
+    x.c.execute('INSERT INTO issued (tid, player, mode, params, seed, issued) VALUES (?,?,?,?,?,?)', (nonce, pid, 'battle', json.dumps(params), room['seed'], t))
+    x.c.commit()
+    return 200, {'seed': room['seed'], 'token': b + '.' + sign(b), 'mode': 'battle', 'ci': room['ci']}
+
+
+def coop_report(c, rid, pid, verdict, points, result):
+    score = 0
+    if isinstance(result, dict):
+        score = int(result.get('score') or 0)
+    c.execute('UPDATE room_members SET verdict = ?, points = ?, score = ? WHERE room = ? AND player = ? AND verdict IS NULL', (verdict, points, score, rid, pid))
+    c.commit()
+    coop_check(c, rid)
+
+
+def coop_check(c, rid):
+    room = get_room(c, rid)
+    if not room or room['kind'] != 'coop' or room['state'] != 'playing':
+        return
+    seats = c.execute('SELECT verdict, "left" FROM room_members WHERE room = ?', (rid,)).fetchall()
+    late = NOW() - (room['started'] or 0) > 50 * 60_000
+    if all(s['verdict'] or s['left'] or late for s in seats):
+        c.execute("UPDATE room_members SET verdict = 'absent' WHERE room = ? AND verdict IS NULL", (rid,))
+        c.execute("UPDATE rooms SET state = 'done', ended = ?, reason = 'normal', ver = ver + 1 WHERE id = ?", (NOW(), rid))
+        c.commit()
+
+
+# ---- identité, amis et invitations (v2.1) ----
+ONLINE_MS = 45_000
+INVITE_TTL = {'friend': 7 * 86_400_000, 'guild': 7 * 86_400_000, 'room': 180_000}
+MAX_PENDING = 20
+
+
+def pair(a, b):
+    return (a, b) if a < b else (b, a)
+
+
+def are_friends(c, a, b):
+    x, y = pair(a, b)
+    return bool(c.execute('SELECT 1 FROM friends WHERE a = ? AND b = ?', (x, y)).fetchone())
+
+
+def add_friends(c, a, b):
+    x, y = pair(a, b)
+    c.execute('INSERT OR IGNORE INTO friends (a, b, since) VALUES (?,?,?)', (x, y, NOW()))
+
+
+def where_is(c, p):
+    """Où est ce joueur ? 'off' (hors ligne), 'lobby', 'room' (salle d'attente), 'playing' (en partie)."""
+    if NOW() - (p['seen'] or 0) > ONLINE_MS:
+        return 'off'
+    r = active_room(c, p['id'])
+    return 'playing' if r and r['state'] == 'playing' else 'room' if r else 'lobby'
+
+
+def card(c, p, rel=None):
+    g = guild_of(c, p['id'])
+    out = {'name': p['name'], 'uid': p['uid'], 'look': look_json(p['look']), 'where': where_is(c, p), 'guild': g['tag'] if g else None}
+    if rel is not None:
+        out['rel'] = rel
+    return out
+
+
+def relation(c, me, other):
+    if are_friends(c, me, other):
+        return 'friend'
+    if c.execute("SELECT 1 FROM invites WHERE kind = 'friend' AND frm = ? AND \"to\" = ? AND state = 'pending' AND expires > ?", (me, other, NOW())).fetchone():
+        return 'sent'
+    if c.execute("SELECT 1 FROM invites WHERE kind = 'friend' AND frm = ? AND \"to\" = ? AND state = 'pending' AND expires > ?", (other, me, NOW())).fetchone():
+        return 'received'
+    return 'none'
+
+
+def r_social(x):
+    """Sondage léger (toutes les ~6 s) : mes amis avec leur présence + mes invitations en attente. Sert aussi de signal « en ligne »."""
+    pid = x.player['id']
+    if limited('soc:' + pid, 60, 60_000):
+        return 429, {'error': 'Trop de requêtes.'}
+    c = x.c
+    rows = c.execute('SELECT p.* FROM friends f JOIN players p ON p.id = CASE WHEN f.a = ? THEN f.b ELSE f.a END WHERE f.a = ? OR f.b = ?', (pid, pid, pid)).fetchall()
+    friends = [card(c, p) for p in rows]
+    order = {'room': 0, 'lobby': 1, 'playing': 2, 'off': 3}
+    friends.sort(key=lambda f: (order[f['where']], f['name'].casefold()))
+    inbox = []
+    for r in c.execute("SELECT i.*, p.name, p.uid, p.look FROM invites i JOIN players p ON p.id = i.frm WHERE i.\"to\" = ? AND i.state = 'pending' AND i.expires > ? ORDER BY i.id DESC LIMIT 30", (pid, NOW())).fetchall():
+        it = {'id': r['id'], 'kind': r['kind'], 'from': {'name': r['name'], 'uid': r['uid'], 'look': look_json(r['look'])}, 'left_ms': r['expires'] - NOW(), 'age_ms': NOW() - r['created']}
+        if r['kind'] == 'guild':
+            g = c.execute('SELECT name, tag FROM guilds WHERE id = ?', (r['ref'],)).fetchone()
+            if not g:
+                continue
+            it['guild'] = {'name': g['name'], 'tag': g['tag']}
+        elif r['kind'] == 'room':
+            rm = get_room(c, r['ref'])
+            if not rm or rm['state'] != 'open':
+                continue
+            it['room'] = {'kind': rm['kind'], 'size': rm['size'], 'level': rm['level'], 'ci': rm['ci']}
+        inbox.append(it)
+    g = guild_of(c, pid)
+    return 200, {'uid': x.player['uid'], 'where': where_is(c, x.player), 'guild': g['tag'] if g else None, 'friends': friends, 'inbox': inbox, 'online': sum(1 for f in friends if f['where'] != 'off')}
+
+
+def r_find(x):
+    pid = x.player['id']
+    if limited('find:' + pid, 30, 60_000):
+        return 429, {'error': 'Trop de recherches : attends un instant.'}
+    q = str(x.q.get('q', [''])[0]).strip()
+    digits = q.lstrip('#').replace(' ', '')
+    rows = []
+    if digits.isdigit() and 4 <= len(digits) <= 7:
+        r = x.c.execute('SELECT * FROM players WHERE uid = ?', (digits,)).fetchone()
+        if r:
+            rows.append(r)
+    if not rows:
+        k = pseudo_key(q.lstrip('#')).replace('\\', '').replace('%', '').replace('_', '')
+        if len(k) < 3:
+            return 400, {'error': 'Tape au moins 3 lettres du pseudo, ou un identifiant (#1234567).'}
+        rows = x.c.execute("SELECT * FROM players WHERE pseudo_key LIKE ? ESCAPE '\\' ORDER BY (pseudo_key = ?) DESC, pseudo_key LIMIT 8", (k + '%', k)).fetchall()
+    out = [card(x.c, r, relation(x.c, pid, r['id'])) for r in rows if r['id'] != pid]
+    return 200, {'rows': out}
+
+
+def _target(c, body):
+    u = str(body.get('uid') or '').lstrip('#').strip()
+    return c.execute('SELECT * FROM players WHERE uid = ?', (u,)).fetchone() if u.isdigit() else None
+
+
+def _in_playing(c, pid):
+    r = active_room(c, pid)
+    return bool(r and r['state'] == 'playing')
+
+
+def r_invite(x):
+    me = x.player
+    pid = me['id']
+    kind = x.body.get('kind')
+    if kind not in INVITE_TTL:
+        return 400, {'error': 'Invitation invalide.'}
+    if limited('inv:' + pid, 40, 3_600_000):
+        return 429, {'error': 'Trop d’invitations envoyées : réessaie plus tard.'}
+    to = _target(x.c, x.body)
+    if not to or to['id'] == pid:
+        return 404, {'error': 'Joueur introuvable.'}
+    tid = to['id']
+    c = x.c
+    pend = c.execute("SELECT COUNT(*) FROM invites WHERE \"to\" = ? AND state = 'pending' AND expires > ?", (tid, NOW())).fetchone()[0]
+    ref = None
+    if kind == 'friend':
+        if are_friends(c, pid, tid):
+            return 409, {'error': 'Vous êtes déjà amis.'}
+        back = c.execute("SELECT id FROM invites WHERE kind = 'friend' AND frm = ? AND \"to\" = ? AND state = 'pending' AND expires > ?", (tid, pid, NOW())).fetchone()
+        if back:   # il m'avait déjà invité : on devient amis tout de suite
+            add_friends(c, pid, tid)
+            c.execute("UPDATE invites SET state = 'accepted' WHERE id = ?", (back['id'],))
+            c.commit()
+            return 200, {'ok': True, 'friends': True}
+    elif kind == 'guild':
+        g = guild_of(c, pid)
+        if not g:
+            return 403, {'error': 'Tu n’as pas de guilde.'}
+        if guild_of(c, tid):
+            return 409, {'error': 'Ce joueur est déjà dans une guilde.'}
+        if c.execute('SELECT COUNT(*) FROM guild_members WHERE guild = ?', (g['id'],)).fetchone()[0] >= GUILD_MAX:
+            return 409, {'error': 'Ta guilde est pleine.'}
+        ref = g['id']
+    else:
+        if not are_friends(c, pid, tid):
+            return 403, {'error': 'Tu ne peux inviter en salle que tes amis.'}
+        room = active_room(c, pid)
+        if not room or room['state'] != 'open':
+            return 409, {'error': 'Crée d’abord une salle d’attente, puis invite.'}
+        if not any(_slot_free(c, room['id'], s) for s in range(room['size'])):
+            return 409, {'error': 'Ta salle est pleine.'}
+        if _in_playing(c, tid):
+            return 409, {'error': 'Ce joueur est en pleine partie.'}
+        if c.execute('SELECT 1 FROM room_members WHERE room = ? AND player = ?', (room['id'], tid)).fetchone():
+            return 409, {'error': 'Il est déjà dans ta salle.'}
+        ref = room['id']
+    dup = c.execute("SELECT id FROM invites WHERE kind = ? AND frm = ? AND \"to\" = ? AND state = 'pending' AND expires > ? AND IFNULL(ref, 0) = IFNULL(?, 0)", (kind, pid, tid, NOW(), ref)).fetchone()
+    if dup:
+        if kind == 'room':   # on peut relancer une invitation de salle
+            c.execute('UPDATE invites SET created = ?, expires = ? WHERE id = ?', (NOW(), NOW() + INVITE_TTL['room'], dup['id']))
+            c.commit()
+            return 200, {'ok': True, 'resent': True}
+        return 409, {'error': 'Invitation déjà envoyée.'}
+    if pend >= MAX_PENDING:
+        return 429, {'error': 'Ce joueur a déjà beaucoup d’invitations en attente.'}
+    c.execute('INSERT INTO invites (kind, frm, "to", ref, state, created, expires) VALUES (?,?,?,?,\'pending\',?,?)', (kind, pid, tid, ref, NOW(), NOW() + INVITE_TTL[kind]))
+    c.commit()
+    return 200, {'ok': True}
+
+
+def r_invite_answer(x):
+    pid = x.player['id']
+    c = x.c
+    try:
+        iid = int(x.body.get('id'))
+    except (TypeError, ValueError):
+        return 400, {'error': 'Invitation invalide.'}
+    inv = c.execute("SELECT * FROM invites WHERE id = ? AND \"to\" = ?", (iid, pid)).fetchone()
+    if not inv or inv['state'] != 'pending' or inv['expires'] <= NOW():
+        return 404, {'error': 'Cette invitation n’est plus valable.'}
+    if not x.body.get('accept'):
+        c.execute("UPDATE invites SET state = 'declined' WHERE id = ?", (iid,))
+        c.commit()
+        return 200, {'ok': True}
+    if inv['kind'] == 'friend':
+        add_friends(c, pid, inv['frm'])
+    elif inv['kind'] == 'guild':
+        if guild_of(c, pid):
+            return 409, {'error': 'Tu es déjà dans une guilde : quitte-la d’abord.'}
+        if not c.execute('SELECT 1 FROM guilds WHERE id = ?', (inv['ref'],)).fetchone():
+            return 404, {'error': 'Cette guilde n’existe plus.'}
+        if c.execute('SELECT COUNT(*) FROM guild_members WHERE guild = ?', (inv['ref'],)).fetchone()[0] >= GUILD_MAX:
+            return 409, {'error': 'Cette guilde est pleine.'}
+        c.execute("INSERT INTO guild_members (player, guild, role, joined) VALUES (?,?,'member',?)", (pid, inv['ref'], NOW()))
+    else:
+        x.body = {'id': inv['ref']}
+        code, obj = r_room_join(x)
+        if code != 200:
+            return code, obj
+        c.execute("UPDATE invites SET state = 'accepted' WHERE id = ?", (iid,))
+        c.commit()
+        return 200, {'ok': True, 'room': obj}
+    c.execute("UPDATE invites SET state = 'accepted' WHERE id = ?", (iid,))
+    c.commit()
+    return 200, {'ok': True}
+
+
+def r_friend_remove(x):
+    t = _target(x.c, x.body)
+    if not t:
+        return 404, {'error': 'Joueur introuvable.'}
+    a, b = pair(x.player['id'], t['id'])
+    cur = x.c.execute('DELETE FROM friends WHERE a = ? AND b = ?', (a, b))
+    x.c.commit()
+    return (200, {'ok': True}) if cur.rowcount else (404, {'error': 'Ce joueur n’est pas dans tes amis.'})
+
+
+# ---- salles : bot ajouté à la main, salle publiée ; matching par niveau (v2.2) ----
+def r_room_bot(x):
+    pid = x.player['id']
+    room = get_room(x.c, x.body.get('id')) if isinstance(x.body.get('id'), int) else None
+    if not room or room['host'] != pid or room['state'] != 'open' or room['kind'] != 'duel':
+        return 403, {'error': 'Seul le chef d’une salle de duel en attente peut gérer les bots.'}
+    slot = x.body.get('slot')
+    if x.body.get('remove'):
+        cur = x.c.execute('DELETE FROM room_members WHERE room = ? AND slot = ? AND bot IS NOT NULL', (room['id'], slot))
+        x.c.commit()
+        return (200, room_view(x.c, get_room(x.c, room['id']), pid)) if cur.rowcount else (404, {'error': 'Pas de bot à cette place.'})
+    free = [s for s in range(room['size']) if _slot_free(x.c, room['id'], s)]
+    if not free:
+        return 409, {'error': 'Salle pleine.'}
+    if isinstance(slot, int) and not isinstance(slot, bool):
+        if slot not in free:
+            return 409, {'error': 'Cette place est prise.'}
+    else:
+        slot = free[-1]
+    add_bot(x.c, room['id'], slot)
+    x.c.commit()
+    return 200, room_view(x.c, get_room(x.c, room['id']), pid)
+
+
+def r_room_public(x):
+    room = get_room(x.c, x.body.get('id')) if isinstance(x.body.get('id'), int) else None
+    if not room or room['host'] != x.player['id'] or room['state'] != 'open':
+        return 403, {'error': 'Seul le chef d’une salle en attente peut la publier.'}
+    x.c.execute('UPDATE rooms SET public = ? WHERE id = ?', (1 if x.body.get('public') else 0, room['id']))
+    x.c.commit()
+    return 200, room_view(x.c, get_room(x.c, room['id']), x.player['id'])
+
+
+def _match_params(body):
+    kind = body.get('kind')
+    if kind == 'duel':
+        size, level = body.get('size', 2), body.get('level', 1)
+        if size not in (2, 4) or isinstance(size, bool) or not isinstance(level, int) or isinstance(level, bool) or not 0 <= level <= 3:
+            return None
+        return ('duel', size, level, None)
+    if kind == 'coop':
+        ci = body.get('ci')
+        if not isinstance(ci, int) or isinstance(ci, bool) or not 0 <= ci <= 9:
+            return None
+        return ('coop', 2, 0, ci)
+    return None
+
+
+def _purge_queue(c):
+    c.execute('DELETE FROM queue WHERE since < ? OR player IN (SELECT id FROM players WHERE seen < ?)', (NOW() - 180_000, NOW() - ONLINE_MS))
+    c.execute('DELETE FROM queue WHERE player IN (SELECT m.player FROM room_members m JOIN rooms r ON r.id = m.room WHERE r.state IN (\'open\', \'playing\') AND m.bot IS NULL AND r.state = \'playing\')')
+
+
+def _queued(c, kind, size, level, ci):
+    return c.execute('SELECT * FROM queue WHERE kind = ? AND size = ? AND level = ? AND IFNULL(ci, -1) = IFNULL(?, -1) ORDER BY since, player', (kind, size, level, ci)).fetchall()
+
+
+def _make_match(c, rows, bots):
+    """Crée et lance la salle pour ces joueurs en file ; réclame leurs places de façon atomique."""
+    qs = [r['player'] for r in rows]
+    cur = c.execute('DELETE FROM queue WHERE player IN (%s)' % ','.join('?' * len(qs)), qs)
+    if cur.rowcount != len(qs):
+        c.rollback()
+        return None
+    r0 = rows[0]
+    for pid in qs:
+        old = active_room(c, pid)
+        if old and old['state'] == 'open':
+            leave_room(c, old, pid)
+    t = NOW()
+    duel = r0['kind'] == 'duel'
+    level = r0['level'] if duel else 0
+    cu = c.execute("INSERT INTO rooms (code, kind, size, level, ci, state, host, created, started, public, log, ver, rated, seed, cur, deadline, bdiff) VALUES (?,?,?,?,?,'playing',?,?,?,0,'[]',1,0,?,?,?,?)",
+                   ('M' + ''.join(secrets.choice(CODE_CHARS) for _ in range(4)), r0['kind'], r0['size'], level, r0['ci'], qs[0], t, t, secrets.randbits(32),
+                    't0p0' if duel else None, t + turn_ms(level) + START_GRACE_MS if duel else 0, bot_diff_for(c, qs) if bots else 'facile'))
+    rid = cu.lastrowid
+    for i, pid in enumerate(qs):
+        c.execute('INSERT INTO room_members (room, player, slot, joined, tos, "left") VALUES (?,?,?,?,0,0)', (rid, pid, i, t))
+    for i in range(len(qs), r0['size']):
+        add_bot(c, rid, i)
+        if not duel:
+            c.execute("UPDATE room_members SET verdict = 'bot', points = 0, score = 0 WHERE room = ? AND slot = ?", (rid, i))
+    c.commit()
+    if duel and bots:
+        bot_play(c, get_room(c, rid))
+    return rid
+
+
+def _try_match(c, params):
+    kind, size, level, ci = params
+    rows = _queued(c, kind, size, level, ci)
+    if len(rows) >= size:
+        return _make_match(c, rows[:size], 0)
+    return None
+
+
+def r_match_join(x):
+    pid = x.player['id']
+    if limited('mj:' + pid, 20, 60_000):
+        return 429, {'error': 'Trop d’essais : attends un instant.'}
+    params = _match_params(x.body)
+    if not params:
+        return 400, {'error': 'Mode invalide.'}
+    cur = active_room(x.c, pid)
+    if cur and cur['state'] == 'playing':
+        return 409, {'error': 'Tu as déjà une partie en cours.', 'room': cur['id']}
+    _purge_queue(x.c)
+    x.c.execute('INSERT OR REPLACE INTO queue (player, kind, size, level, ci, since) VALUES (?,?,?,?,?,?)', (pid, *params[:3], params[3], NOW()))
+    x.c.commit()
+    _try_match(x.c, params)
+    return r_match(x)
+
+
+def r_match_leave(x):
+    x.c.execute('DELETE FROM queue WHERE player = ?', (x.player['id'],))
+    x.c.commit()
+    return 200, {'ok': True}
+
+
+def r_match(x):
+    pid = x.player['id']
+    if limited('mp:' + pid, 90, 60_000):
+        return 429, {'error': 'Trop de requêtes.'}
+    c = x.c
+    room = active_room(c, pid)
+    if room and room['state'] == 'playing':
+        return 200, {'status': 'found', 'room': room_view(c, room, pid)}
+    q = c.execute('SELECT * FROM queue WHERE player = ?', (pid,)).fetchone()
+    if not q:
+        return 200, {'status': 'idle'}
+    params = (q['kind'], q['size'], q['level'], q['ci'])
+    _purge_queue(c)
+    if not c.execute('SELECT 1 FROM queue WHERE player = ?', (pid,)).fetchone():
+        return 200, {'status': 'idle'}
+    _try_match(c, params)
+    room = active_room(c, pid)
+    if room and room['state'] == 'playing':
+        return 200, {'status': 'found', 'room': room_view(c, room, pid)}
+    waited = NOW() - q['since']
+    rows = _queued(c, *params)
+    if waited >= MATCH_WAIT_MS and rows and rows[0]['player'] == pid:   # le plus ancien en attente complète avec des bots
+        _make_match(c, rows[:q['size']], 1)
+        room = active_room(c, pid)
+        if room and room['state'] == 'playing':
+            return 200, {'status': 'found', 'room': room_view(c, room, pid), 'bots': True}
+    return 200, {'status': 'waiting', 'waited_ms': waited, 'wait_ms': MATCH_WAIT_MS, 'queued': len(rows), 'need': q['size']}
+
+
 ROUTES = {
     'GET /api/health': r_health, 'POST /api/signup': r_signup, 'POST /api/login': r_login, 'POST /api/logout': r_logout,
     'POST /api/recover/request': r_recover_request, 'POST /api/recover/confirm': r_recover_confirm, 'POST /api/code': r_code, 'POST /api/email': r_email,
@@ -774,6 +1681,10 @@ ROUTES = {
     'GET /api/admin/review': r_review, 'POST /api/admin/decide': r_decide,
     'GET /api/player': r_player, 'GET /api/guilds': r_guilds, 'GET /api/guild': r_guild, 'POST /api/guild/create': r_guild_create,
     'POST /api/guild/join': r_guild_join, 'POST /api/guild/leave': r_guild_leave, 'POST /api/guild/kick': r_guild_kick,
+    'POST /api/room/bot': r_room_bot, 'POST /api/room/public': r_room_public, 'POST /api/match/join': r_match_join, 'POST /api/match/leave': r_match_leave, 'GET /api/match': r_match,
+    'GET /api/social': r_social, 'GET /api/find': r_find, 'POST /api/invite': r_invite, 'POST /api/invite/answer': r_invite_answer, 'POST /api/friend/remove': r_friend_remove,
+    'POST /api/look': r_look, 'POST /api/room/create': r_room_create, 'POST /api/room/join': r_room_join, 'POST /api/room/seat': r_room_seat, 'POST /api/room/leave': r_room_leave,
+    'POST /api/room/start': r_room_start, 'GET /api/rooms': r_room_list, 'GET /api/room': r_room, 'GET /api/room/mine': r_room_mine, 'POST /api/room/move': r_room_move, 'POST /api/room/seed': r_room_seed,
 }
 PUBLIC = {'GET /api/health', 'POST /api/signup', 'POST /api/login', 'POST /api/recover/request', 'POST /api/recover/confirm', 'GET /api/leaderboard', 'GET /api/admin/review', 'POST /api/admin/decide', 'POST /api/admin/reset'}
 
@@ -797,7 +1708,8 @@ def application(env, start):
         if REQUIRE_HTTPS and (env.get('HTTP_X_FORWARDED_PROTO') or env.get('wsgi.url_scheme')) != 'https':
             return out(403, {'error': 'Connexion HTTPS obligatoire.'})
         ip = (env.get('HTTP_X_FORWARDED_FOR', '').split(',')[0].strip() if TRUST_PROXY else '') or env.get('REMOTE_ADDR', '?')
-        if limited('ip:' + ip, LIMIT, 60_000):
+        path0 = env.get('PATH_INFO', '')
+        if path0 not in ('/api/room', '/api/social', '/api/match') and limited('ip:' + ip, LIMIT, 60_000):   # les sondages de salle sont limités par joueur (plusieurs téléphones partagent souvent la même adresse)
             return out(429, {'error': 'Trop de requêtes.'})
         path = env.get('PATH_INFO', '')
         key = method + ' ' + path
@@ -822,6 +1734,9 @@ def application(env, start):
             x.player, x.sid = auth(c, env)
             if not x.player:
                 return out(401, {'error': 'Identification requise : inscris-toi d’abord.'})
+            if NOW() - (x.player['seen'] or 0) > 15_000:
+                c.execute('UPDATE players SET seen = ? WHERE id = ?', (NOW(), x.player['id']))
+                c.commit()
             if x.player['banned_until'] > NOW():
                 return out(403, {'error': 'Compte suspendu temporairement (parties rejetées trop souvent).'})
         code, obj = h(x)
