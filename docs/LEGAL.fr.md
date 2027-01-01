@@ -1,6 +1,6 @@
 # Mentions légales — Arène Mathématique
 
-*Application OmniMath · version 2.2.0 · en vigueur le 31 décembre 2026*
+*Application OmniMath · version 2.4.1 · en vigueur le 1er janvier 2027*
 
 ## 1. Licence : tous droits réservés
 
@@ -25,10 +25,12 @@ Ces composants restent soumis à leurs propres licences, dont les textes complet
 
 ## 3. Politique de confidentialité
 
-**En bref : un compte est demandé pour jouer. Il ne contient que ce qui est nécessaire : un pseudo, un code secret (conservé chiffré) et un e-mail pour retrouver ton compte.**
+**En bref : un compte n’est pas obligatoire (mode invité). Un compte complet ne contient que ce qui est nécessaire : un pseudo, un code secret (conservé chiffré) et un e-mail pour retrouver ton compte.**
 
-- **Compte (obligatoire pour jouer)** : à l’inscription, le serveur de l’Arène reçoit et conserve **uniquement** : ton **pseudo**, ton **code secret** (jamais en clair : il est transformé de façon irréversible), ton **adresse e-mail** (utilisée **seulement** pour t’envoyer un code de récupération si tu le demandes, jamais pour de la publicité ni transmise à des tiers), la **version des conditions** que tu as acceptées et la date de ton acceptation. Un même e-mail peut servir à 3 comptes au plus. Tu peux **changer ton code ou ton e-mail**, te **déconnecter** ou **supprimer ton compte** à tout moment (Mon compte) : la suppression efface ton pseudo, ton e-mail, tes sessions et tes parties classées du serveur. Après 5 codes faux, la connexion est bloquée quelques minutes pour te protéger.
-- **Pas de publicité, pas de statistiques d’usage, pas de traceurs.**
+- **Mode invité (v2.3)** : tu peux jouer hors ligne sans rien envoyer. Pour jouer en ligne sans compte, le serveur crée un **profil invité** : un nom aléatoire (Invité0000), la date de création et ton acceptation des conditions — **ni e-mail, ni code**. Un invité n’apparaît dans aucun classement public et ne peut pas rejoindre de guilde. Le profil est **supprimé après 60 jours d’inactivité**, ou tout de suite via Mon compte → « Supprimer mes données ». Tu peux le transformer en compte complet à tout moment.
+- **Duel éclair et liens de défi (v2.4)** : En ligne, le serveur tire le piège, le chronomètre et note la réponse. Il conserve, liés à ton profil (invité ou compte) : le piège, ta réponse, ton temps et ton score pendant **30 jours** au plus, ainsi que tes totaux (duels joués, réussites, série, XP) tant que ton profil existe. Un lien de défi contient seulement un identifiant aléatoire : la personne qui l’ouvre voit le score et le temps, jamais ton pseudo. La carte de partage est fabriquée sur ton appareil et contient ton pseudo ; elle n’est envoyée que si tu la partages. Hors ligne, rien n’est envoyé.
+- **Compte complet (facultatif)** : à l’inscription, le serveur de l’Arène reçoit et conserve **uniquement** : ton **pseudo**, ton **code secret** (jamais en clair : il est transformé de façon irréversible), ton **adresse e-mail** (utilisée **seulement** pour t’envoyer un code de récupération si tu le demandes, jamais pour de la publicité ni transmise à des tiers), la **version des conditions** que tu as acceptées et la date de ton acceptation. Un même e-mail peut servir à 3 comptes au plus. Tu peux **changer ton code ou ton e-mail**, te **déconnecter** ou **supprimer ton compte** à tout moment (Mon compte) : la suppression efface ton pseudo, ton e-mail, tes sessions et tes parties classées du serveur. Après 5 codes faux, la connexion est bloquée quelques minutes pour te protéger.
+- **Pas de publicité, pas de traceurs.** Le serveur tient seulement des **compteurs anonymes par jour** (liens de défi ouverts, duels commencés et terminés, défis relevés, partages) : des nombres, sans identifiant, sans adresse IP, sans rattachement à une personne.
 - **Données conservées sur ton appareil seulement** (stockage local de l’application) : ta progression, tes étoiles, tes réglages, ton profil (nom, couleurs), tes armes forgées et l’historique de tes parties. Rien de cela n’est envoyé nulle part.
 - **Hors ligne** : la première connexion demande internet ; ensuite la session reste sur ton appareil et l’application fonctionne sans réseau. La version web (GitHub Pages) charge simplement les fichiers du jeu ; l’hébergeur (GitHub) peut conserver les journaux techniques habituels (adresse IP) selon sa propre politique.
 - **Exports volontaires** : si tu appuies sur « télécharger » ou « partager » (fiche de résultats, livre, modèle de traduction), le fichier est créé sur ton appareil et envoyé seulement vers l’application que tu choisis.

@@ -13,6 +13,8 @@ import { CLASSES, classIndex } from '../classes.js';
 import { ROLES } from '../engine/game.js';
 import { roleOfSlot } from '../pvp.js';
 import * as RK from '../ranked.js';
+import { rankBanner } from './puzzles.js';
+import { store } from '../store.js';
 import { playBattle } from './battle.js';
 import { menu, rankedCtx, send } from './ranked.js';
 
@@ -158,6 +160,9 @@ function matchWaitUI() {
   tick3();
 }
 
+// « JOUER » depuis le lobby : le salon s'ouvre et la recherche part tout de suite
+export function autoMatch() { setTimeout(() => { if ($('sl-match') && !$('salon').classList.contains('hidden')) startMatch(); }, 0); }
+
 // ---------- trouver une partie publique ----------
 async function find() {
   const battle = S.mode === 'battle';
@@ -233,7 +238,9 @@ export function duelResult(room, mySlot) {
   const w = room.winner, mine = mySlot % 2, win = w === mine, draw = w === -1;
   const rows = (room.seats ?? []).map((s) => `<tr class="${s.me ? 'me' : ''}"><td>${s.slot % 2 === 0 ? 'A' : 'B'}</td><td>${s.bot ? '🤖 ' : ''}${esc(s.name)}</td><td>${room.ratings?.[s.slot] !== undefined ? Math.round(room.ratings[s.slot]) : '—'}</td></tr>`).join('');
   const why = room.reason === 'forfeit' ? t('sl.forfeit') : '';
-  const body = page(t('sl.result'), `<div class="result ${win ? 'win' : draw ? '' : 'lose'}"><h3>${win ? '🏆 ' + esc(t('end.win')) : draw ? '🤝 ' + esc(t('end.draw')) : '💥 ' + esc(t('end.lose'))}</h3>${why ? `<p class="fine">${esc(why)}</p>` : ''}</div>
+  const run = store.get('omnimath.winrun', { n: 0, room: null });
+  if (run.room !== room.id) { run.n = win ? run.n + 1 : 0; run.room = room.id; store.set('omnimath.winrun', run); }
+  const body = page(t('sl.result'), `<div class="result ${win ? 'win' : draw ? '' : 'lose'}"><h3>${win ? '🏆 ' + esc(t('end.win')) : draw ? '🤝 ' + esc(t('end.draw')) : '💥 ' + esc(t('end.lose'))}</h3>${why ? `<p class="fine">${esc(why)}</p>` : ''}${run.n > 1 ? `<p class="fine">🔥 ${esc(t('qd.run', { n: run.n }))}</p>` : ''}</div>${rankBanner()}
     <table class="bk-t"><thead><tr><th>${esc(t('sl.team'))}</th><th>${esc(t('rk.pseudo'))}</th><th>${esc(t('sl.rating'))}</th></tr></thead><tbody>${rows}</tbody></table>
     <p class="fine left">${esc(t(room.rated ? 'sl.rated' : room.training ? 'sl.trainres' : 'sl.unrated'))}</p>
     <div class="row"><button id="sl-lb2" class="primary">${esc(t('rk.lb'))}</button><button id="sl-again" class="ghost">${esc(t('sl.backsalon'))}</button></div>`, 'menu');

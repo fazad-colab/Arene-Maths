@@ -25,6 +25,20 @@ def manifest(s):
     return s
 sub_file(f'{A}/AndroidManifest.xml', manifest)
 
+# 1 bis) Liens de défi : https://<serveur>/d/… ouvre l'application (vérifié par /.well-known/assetlinks.json sur le serveur)
+LINK_HOST = 'arenemaths.pythonanywhere.com'
+def app_links(s):
+    if 'android:autoVerify' in s:
+        return s
+    flt = ('    <intent-filter android:autoVerify="true">\n'
+           '                <action android:name="android.intent.action.VIEW" />\n'
+           '                <category android:name="android.intent.category.DEFAULT" />\n'
+           '                <category android:name="android.intent.category.BROWSABLE" />\n'
+           f'                <data android:scheme="https" android:host="{LINK_HOST}" android:pathPrefix="/d/" />\n'
+           '            </intent-filter>\n        </activity>')
+    return s.replace('</activity>', flt, 1)
+sub_file(f'{A}/AndroidManifest.xml', app_links)
+
 # 2) MainActivity : barres système masquées (plein écran immersif) + encoche
 java = glob.glob(f'{A}/java/**/MainActivity.java', recursive=True)[0]
 pkg = re.search(r'package\s+([\w.]+);', open(java, encoding='utf-8').read()).group(1)

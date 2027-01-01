@@ -5,7 +5,7 @@ import base64, hashlib, hmac as _hmac, json, os, re, secrets, smtplib, sqlite3, 
 from email.message import EmailMessage
 from urllib.parse import parse_qs
 
-VERSION = '2.2.0'
+VERSION = '2.4.1'
 CONSENT_VERSION = '2026-12'   # version des conditions acceptées à l'inscription
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -113,12 +113,17 @@ def _init(c):
       CREATE INDEX IF NOT EXISTS friends_b ON friends(b);
       CREATE TABLE IF NOT EXISTS invites (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, frm TEXT NOT NULL, "to" TEXT NOT NULL, ref INTEGER, state TEXT DEFAULT 'pending', created INTEGER, expires INTEGER);
       CREATE INDEX IF NOT EXISTS invites_to ON invites("to", state);
+      CREATE TABLE IF NOT EXISTS quick (id TEXT PRIMARY KEY, player TEXT NOT NULL, seed INTEGER NOT NULL, issued INTEGER, done INTEGER DEFAULT 0, choice INTEGER, correct INTEGER, ms INTEGER, score INTEGER, result TEXT, shared INTEGER DEFAULT 0);
+      CREATE UNIQUE INDEX IF NOT EXISTS quick_once ON quick(player, seed);
+      CREATE INDEX IF NOT EXISTS quick_age ON quick(issued);
+      CREATE TABLE IF NOT EXISTS quick_stats (player TEXT PRIMARY KEY, played INTEGER DEFAULT 0, good INTEGER DEFAULT 0, streak INTEGER DEFAULT 0, best INTEGER DEFAULT 0, xp INTEGER DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS counters (day TEXT NOT NULL, name TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, name));
       CREATE TABLE IF NOT EXISTS queue (player TEXT PRIMARY KEY, kind TEXT NOT NULL, size INTEGER, level INTEGER, ci INTEGER, since INTEGER);
       CREATE TABLE IF NOT EXISTS duel_stats (player TEXT NOT NULL, size INTEGER NOT NULL, rating REAL DEFAULT 1000, games INTEGER DEFAULT 0, wins INTEGER DEFAULT 0, losses INTEGER DEFAULT 0, PRIMARY KEY (player, size));
     ''')
     have = {r[1] for r in c.execute('PRAGMA table_info(players)')}
     for col, typ in (('pseudo_key', 'TEXT'), ('code_hash', 'TEXT'), ('email', 'TEXT'), ('fails', 'INTEGER DEFAULT 0'), ('locked_until', 'INTEGER DEFAULT 0'),
-                     ('rec_hash', 'TEXT'), ('rec_until', 'INTEGER DEFAULT 0'), ('rec_tries', 'INTEGER DEFAULT 0'), ('consent_v', 'TEXT'), ('consent_at', 'INTEGER'), ('look', 'TEXT'), ('uid', 'TEXT'), ('seen', 'INTEGER DEFAULT 0')):
+                     ('rec_hash', 'TEXT'), ('rec_until', 'INTEGER DEFAULT 0'), ('rec_tries', 'INTEGER DEFAULT 0'), ('consent_v', 'TEXT'), ('consent_at', 'INTEGER'), ('look', 'TEXT'), ('uid', 'TEXT'), ('seen', 'INTEGER DEFAULT 0'), ('guest', 'INTEGER DEFAULT 0')):
         if col not in have:
             c.execute('ALTER TABLE players ADD COLUMN %s %s' % (col, typ))
     for tbl, col, typ in (('room_members', 'bot', 'TEXT'), ('rooms', 'bdiff', "TEXT DEFAULT 'facile'")):
@@ -458,26 +463,100 @@ def r_email(x):
     return 200, {'ok': True, 'email': mask_email(email)}
 
 
-def r_delete(x):
-    ok, err = try_code(x.c, x.player, x.body.get('code'))
-    if not ok:
-        return err
-    pid = x.player['id']
-    leave_guild(x.c, pid)
-    room = active_room(x.c, pid)
+def erase_player(c, pid):
+    leave_guild(c, pid)
+    room = active_room(c, pid)
     if room:
-        leave_room(x.c, room, pid)
+        leave_room(c, room, pid)
+    c.execute('DELETE FROM queue WHERE player = ?', (pid,))
     for t in ('room_members', 'duel_stats'):
-        x.c.execute('DELETE FROM %s WHERE player = ?' % t, (pid,))
-    x.c.execute('DELETE FROM friends WHERE a = ? OR b = ?', (pid, pid))
-    x.c.execute('DELETE FROM queue WHERE player = ?', (pid,))
-    x.c.execute('DELETE FROM invites WHERE frm = ? OR "to" = ?', (pid, pid))
-    for t in ('games', 'issued'):
-        x.c.execute('DELETE FROM %s WHERE player = ?' % t, (pid,))
-    x.c.execute('DELETE FROM sessions WHERE player = ?', (pid,))
-    x.c.execute('DELETE FROM players WHERE id = ?', (pid,))
-    x.c.commit()
+        c.execute('DELETE FROM %s WHERE player = ?' % t, (pid,))
+    c.execute('DELETE FROM friends WHERE a = ? OR b = ?', (pid, pid))
+    c.execute('DELETE FROM invites WHERE frm = ? OR "to" = ?', (pid, pid))
+    for t in ('games', 'issued', 'quick', 'quick_stats'):
+        c.execute('DELETE FROM %s WHERE player = ?' % t, (pid,))
+    c.execute('DELETE FROM sessions WHERE player = ?', (pid,))
+    c.execute('DELETE FROM players WHERE id = ?', (pid,))
+    c.commit()
+    _board.clear()
+
+
+def r_delete(x):
+    if not x.player['guest']:   # un invité n'a pas de code : sa session suffit
+        ok, err = try_code(x.c, x.player, x.body.get('code'))
+        if not ok:
+            return err
+    erase_player(x.c, x.player['id'])
     return 200, {'ok': True}
+
+
+# ---- mode invité (v2.3) : jouer en ligne sans compte (pas de pseudo choisi, pas de code, pas d'e-mail) ----
+GUEST_PURGE_DAYS = 60
+
+
+def purge_guests(c):
+    old = c.execute('SELECT id FROM players WHERE guest = 1 AND MAX(IFNULL(seen, 0), IFNULL(created, 0)) < ? LIMIT 40', (NOW() - GUEST_PURGE_DAYS * 86_400_000,)).fetchall()
+    for r in old:
+        erase_player(c, r['id'])
+
+
+def r_guest(x):
+    if limited('gst:' + x.ip, 40, 3_600_000):
+        return 429, {'error': 'Trop d’invités créés depuis cette adresse. Réessaie plus tard.'}
+    if x.body.get('consent') != CONSENT_VERSION:
+        return 400, {'error': 'Tu dois accepter les conditions d’utilisation et la politique de confidentialité.'}
+    purge_guests(x.c)
+    pid = secrets.token_hex(16)
+    for _ in range(30):
+        name = 'Invité%04d' % secrets.randbelow(10_000)
+        try:
+            x.c.execute("INSERT INTO players (id, keyhash, name, pseudo_key, code_hash, email, created, consent_v, consent_at, uid, guest) VALUES (?,'',?,?,NULL,NULL,?,?,?,?,1)",
+                        (pid, name, pseudo_key(name), NOW(), CONSENT_VERSION, NOW(), _new_uid(x.c)))
+            x.c.commit()
+            break
+        except sqlite3.IntegrityError:
+            continue
+    else:
+        return 503, {'error': 'Impossible de créer un invité maintenant.'}
+    out = session_reply(x.c, x.c.execute('SELECT * FROM players WHERE id = ?', (pid,)).fetchone())
+    out['guest'] = True
+    return 200, out
+
+
+def r_upgrade(x):
+    _board.clear()
+    """Transforme l'invité en vrai compte (pseudo + code + e-mail) : sa progression en ligne est conservée."""
+    if not x.player['guest']:
+        return 409, {'error': 'Ce compte est déjà un vrai compte.'}
+    b = x.body
+    if b.get('consent') != CONSENT_VERSION:
+        return 400, {'error': 'Tu dois accepter les conditions d’utilisation et la politique de confidentialité.'}
+    name, err = valid_pseudo(b.get('pseudo'))
+    if err:
+        return 400, {'error': err}
+    err = valid_code(b.get('code'), name)
+    if err:
+        return 400, {'error': err}
+    email = str(b.get('email') or '').strip().lower()
+    if len(email) > 254 or not EMAIL_RE.match(email):
+        return 400, {'error': 'Adresse e-mail invalide (elle sert à retrouver ton compte).'}
+    if x.c.execute('SELECT COUNT(*) FROM players WHERE email = ?', (email,)).fetchone()[0] >= MAX_PER_EMAIL:
+        return 409, {'error': 'Cet e-mail est déjà utilisé par %d comptes.' % MAX_PER_EMAIL}
+    try:
+        x.c.execute('UPDATE players SET name = ?, pseudo_key = ?, code_hash = ?, email = ?, guest = 0, consent_v = ?, consent_at = ? WHERE id = ?',
+                    (name, pseudo_key(name), hash_code(b['code']), email, CONSENT_VERSION, NOW(), x.player['id']))
+        x.c.commit()
+    except sqlite3.IntegrityError as e:
+        if 'pseudo' not in str(e):
+            raise
+        return 409, {'error': 'Ce pseudo est déjà pris.'}
+    return 200, {'ok': True, 'name': name}
+
+
+def no_guest(x, what):
+    if x.player['guest']:
+        return 403, {'error': 'Crée un compte (Mon compte) pour %s : les invités jouent en ligne mais ne sont pas classés.' % what, 'guest': True}
+    return None
 
 
 def r_admin_reset(x):
@@ -593,6 +672,7 @@ def r_submit(x):
         return reject(reasons)
     sev = sum(f.get('sev', 0) for f in v.get('flags', []))
     verdict = 'review' if sev >= 4 else 'accepted'
+    _board.clear()
     x.c.execute('INSERT INTO games (player, mode, bucket, seed, verdict, points, result, flags, reasons, created) VALUES (?,?,?,?,?,?,?,?,?,?)', (pid, P['m'], bucket, P['s'], verdict, v['points'], json.dumps(v['result']), json.dumps(v['flags']), '[]', t))
     x.c.commit()
     if P.get('r'):
@@ -600,18 +680,33 @@ def r_submit(x):
     return 200, {'verdict': verdict, 'points': v['points'], 'result': v['result'], 'flags': len(v['flags'])}
 
 
+_board = {}              # classements gardés 30 s en mémoire (quota CPU) ; vidés dès qu'un résultat change
+BOARD_TTL = 30_000
+
+
 def r_board(x):
+    key = (x.q.get('mode', [None])[0], x.q.get('bucket', [None])[0])
+    hit = _board.get(key)
+    if hit and 0 <= NOW() - hit[0] < BOARD_TTL:
+        return 200, hit[1]
+    code, out = _read_board(x)
+    if code == 200 and len(_board) < 64:
+        _board[key] = (NOW(), out)
+    return code, out
+
+
+def _read_board(x):
     mode, bucket = x.q.get('mode', [None])[0], x.q.get('bucket', [None])[0]
     if mode == 'duel':
         size = 4 if bucket == 'v2' else 2
-        rows = x.c.execute('SELECT p.name AS name, d.rating AS points FROM duel_stats d JOIN players p ON p.id = d.player WHERE d.size = ? AND d.games > 0 ORDER BY d.rating DESC, d.wins DESC LIMIT 50', (size,)).fetchall()
+        rows = x.c.execute('SELECT p.name AS name, d.rating AS points FROM duel_stats d JOIN players p ON p.id = d.player WHERE p.guest = 0 AND d.size = ? AND d.games > 0 ORDER BY d.rating DESC, d.wins DESC LIMIT 50', (size,)).fetchall()
         return 200, {'mode': mode, 'bucket': bucket, 'rows': [{'rank': i + 1, 'name': r['name'], 'points': round(r['points'])} for i, r in enumerate(rows)]}
     if mode not in ('battle', 'clash'):
         return 400, {'error': 'Mode inconnu.'}
     if bucket:
-        rows = x.c.execute("SELECT p.name AS name, MAX(g.points) AS points FROM games g JOIN players p ON p.id = g.player WHERE g.mode = ? AND g.bucket = ? AND g.verdict = 'accepted' GROUP BY g.player ORDER BY points DESC LIMIT 50", (mode, bucket)).fetchall()
+        rows = x.c.execute("SELECT p.name AS name, MAX(g.points) AS points FROM games g JOIN players p ON p.id = g.player WHERE p.guest = 0 AND g.mode = ? AND g.bucket = ? AND g.verdict = 'accepted' GROUP BY g.player ORDER BY points DESC LIMIT 50", (mode, bucket)).fetchall()
     else:
-        rows = x.c.execute("SELECT p.name AS name, SUM(b.best) AS points FROM (SELECT player, bucket, MAX(points) AS best FROM games WHERE mode = ? AND verdict = 'accepted' GROUP BY player, bucket) b JOIN players p ON p.id = b.player GROUP BY b.player ORDER BY points DESC LIMIT 50", (mode,)).fetchall()
+        rows = x.c.execute("SELECT p.name AS name, SUM(b.best) AS points FROM (SELECT player, bucket, MAX(points) AS best FROM games WHERE mode = ? AND verdict = 'accepted' GROUP BY player, bucket) b JOIN players p ON p.id = b.player WHERE p.guest = 0 GROUP BY b.player ORDER BY points DESC LIMIT 50", (mode,)).fetchall()
     return 200, {'mode': mode, 'bucket': bucket, 'rows': [{'rank': i + 1, 'name': r['name'], 'points': r['points']} for i, r in enumerate(rows)]}
 
 
@@ -620,7 +715,7 @@ def r_me(x):
 
     def mine(m):
         return [dict(r) for r in x.c.execute("SELECT bucket, MAX(points) AS best, COUNT(*) AS games FROM games WHERE player = ? AND mode = ? AND verdict = 'accepted' GROUP BY bucket", (p['id'], m)).fetchall()]
-    return 200, {'id': p['id'], 'uid': p['uid'], 'name': p['name'], 'email': mask_email(p['email']), 'mail': mail_ready(), 'strikes': p['strikes'], 'banned': p['banned_until'] > NOW(), 'battle': mine('battle'), 'clash': mine('clash')}
+    return 200, {'id': p['id'], 'uid': p['uid'], 'guest': bool(p['guest']), 'name': p['name'], 'email': mask_email(p['email']), 'mail': mail_ready(), 'strikes': p['strikes'], 'banned': p['banned_until'] > NOW(), 'battle': mine('battle'), 'clash': mine('clash')}
 
 
 # ---- statistiques publiques et guildes (v1.9) ----
@@ -728,6 +823,9 @@ def r_guild(x):
 
 
 def r_guild_create(x):
+    deny = no_guest(x, 'créer une guilde')
+    if deny:
+        return deny
     pid = x.player['id']
     if guild_of(x.c, pid):
         return 409, {'error': 'Tu es déjà dans une guilde : quitte-la d’abord.'}
@@ -753,6 +851,9 @@ def r_guild_create(x):
 
 
 def r_guild_join(x):
+    deny = no_guest(x, 'rejoindre une guilde')
+    if deny:
+        return deny
     pid = x.player['id']
     try:
         gid = int(x.body.get('id'))
@@ -797,6 +898,7 @@ def r_review(x):
 
 
 def r_decide(x):
+    _board.clear()
     if not _admin(x):
         return 403, {'error': 'Interdit.'}
     verdict = x.body.get('verdict')
@@ -927,6 +1029,7 @@ def elo_update(c, room, winner):
 
 
 def finish_duel(c, room, winner, reason, summary=None):
+    _board.clear()
     rated = 0
     if winner in (0, 1):
         rated = elo_update(c, room, winner)
@@ -1385,7 +1488,7 @@ def r_social(x):
             it['room'] = {'kind': rm['kind'], 'size': rm['size'], 'level': rm['level'], 'ci': rm['ci']}
         inbox.append(it)
     g = guild_of(c, pid)
-    return 200, {'uid': x.player['uid'], 'where': where_is(c, x.player), 'guild': g['tag'] if g else None, 'friends': friends, 'inbox': inbox, 'online': sum(1 for f in friends if f['where'] != 'off')}
+    return 200, {'uid': x.player['uid'], 'guest': bool(x.player['guest']), 'where': where_is(c, x.player), 'guild': g['tag'] if g else None, 'friends': friends, 'inbox': inbox, 'online': sum(1 for f in friends if f['where'] != 'off')}
 
 
 def r_find(x):
@@ -1495,6 +1598,8 @@ def r_invite_answer(x):
     if inv['kind'] == 'friend':
         add_friends(c, pid, inv['frm'])
     elif inv['kind'] == 'guild':
+        if x.player['guest']:
+            return 403, {'error': 'Crée un compte pour rejoindre une guilde.', 'guest': True}
         if guild_of(c, pid):
             return 409, {'error': 'Tu es déjà dans une guilde : quitte-la d’abord.'}
         if not c.execute('SELECT 1 FROM guilds WHERE id = ?', (inv['ref'],)).fetchone():
@@ -1673,8 +1778,136 @@ def r_match(x):
     return 200, {'status': 'waiting', 'waited_ms': waited, 'wait_ms': MATCH_WAIT_MS, 'queued': len(rows), 'need': q['size']}
 
 
+# ---------- Duel éclair vérifié (v2.4.1) ----------
+# Le serveur tire le piège, chronomètre et note. Le score d'un lien vient de la base : il ne se modifie pas.
+QUICK_MS = 30_000
+QUICK_GRACE = 2_000          # tolérance réseau : le temps retenu n'est jamais inférieur au temps serveur moins 2 s
+QUICK_KEEP = 30 * 86_400_000
+ID_CHARS = '0123456789abcdefghijklmnopqrstuvwxyz'
+
+
+def count(c, name):
+    day = time.strftime('%Y-%m-%d', time.gmtime(NOW() / 1000))
+    c.execute('INSERT OR IGNORE INTO counters (day, name, n) VALUES (?,?,0)', (day, name))
+    c.execute('UPDATE counters SET n = n + 1 WHERE day = ? AND name = ?', (day, name))
+
+
+def quick_origin(c, qid):
+    if not isinstance(qid, str) or not re.fullmatch(r'[0-9a-z]{10}', qid):
+        return None
+    return c.execute('SELECT * FROM quick WHERE id = ? AND done = 1 AND issued > ?', (qid, NOW() - QUICK_KEEP)).fetchone()
+
+
+def quick_stats(c, pid):
+    r = c.execute('SELECT played, good AS "right", streak, best, xp FROM quick_stats WHERE player = ?', (pid,)).fetchone()
+    return dict(r) if r else {'played': 0, 'right': 0, 'streak': 0, 'best': 0, 'xp': 0}
+
+
+def quick_finish(c, row, res, score):
+    """Enregistre UNE fois le résultat d'un duel et met à jour la série. Renvoie False s'il était déjà clos."""
+    correct = res['correct']
+    st = quick_stats(c, row['player'])
+    streak = st['streak'] + 1 if correct else 0
+    res['gain'] = 10 + 2 * min(5, streak - 1) if correct else 1
+    cur = c.execute('UPDATE quick SET done = 1, choice = ?, correct = ?, ms = ?, score = ?, result = ? WHERE id = ? AND done = 0',
+                    (res['choice'], int(correct), res['ms'], score, json.dumps(res), row['id']))
+    if cur.rowcount != 1:
+        return False
+    c.execute('INSERT OR IGNORE INTO quick_stats (player) VALUES (?)', (row['player'],))
+    c.execute('UPDATE quick_stats SET played = played + 1, good = good + ?, streak = ?, best = MAX(best, ?), xp = xp + ? WHERE player = ?', (int(correct), streak, streak, res['gain'], row['player']))
+    return True
+
+
+def quick_abandon(c, pid):
+    """Un duel quitté sans réponse est perdu (sinon on pourrait regarder la question puis fuir pour garder sa série)."""
+    for r in c.execute('SELECT * FROM quick WHERE player = ? AND done = 0', (pid,)).fetchall():
+        quick_finish(c, r, {'choice': -1, 'ms': QUICK_MS, 'correct': False, 'victory': 0, 'speed': 0, 'total': 0}, 0)
+
+
+def r_quick_start(x):
+    pid, c, t = x.player['id'], x.c, NOW()
+    if limited('quick:' + pid, 120, 3_600_000):
+        return 429, {'error': 'Trop de duels cette heure.'}
+    c.execute('DELETE FROM quick WHERE id IN (SELECT id FROM quick WHERE issued <= ? LIMIT 100)', (t - QUICK_KEEP,))
+    src = x.body.get('from')
+    vs = None
+    row = None
+    if src is not None:
+        o = quick_origin(c, src)
+        if not o:
+            c.commit()
+            return 404, {'error': 'Ce défi n’existe pas ou a expiré.'}
+        if o['player'] == pid:
+            c.commit()
+            return 409, {'error': 'C’est ton propre défi : envoie-le à un ami.'}
+        seed = o['seed']
+        vs = {'score': o['score'], 'ms': o['ms']}
+        row = c.execute('SELECT * FROM quick WHERE player = ? AND seed = ?', (pid, seed)).fetchone()
+    else:
+        row = c.execute('SELECT * FROM quick WHERE player = ? AND done = 0 AND issued > ?', (pid, t - QUICK_MS)).fetchone()   # un duel en cours se reprend, le chrono continue
+        seed = None
+    if not row:
+        while seed is None or c.execute('SELECT 1 FROM quick WHERE player = ? AND seed = ?', (pid, seed)).fetchone():
+            seed = secrets.randbelow(0x7fffffff)
+        quick_abandon(c, pid)
+        qid = ''.join(secrets.choice(ID_CHARS) for _ in range(10))
+        c.execute('INSERT INTO quick (id, player, seed, issued) VALUES (?,?,?,?)', (qid, pid, seed, t))
+        count(c, 'duel_start')
+        if src is not None:
+            count(c, 'challenge_start')
+        row = c.execute('SELECT * FROM quick WHERE id = ?', (qid,)).fetchone()
+    c.commit()
+    out = {'id': row['id'], 'seed': row['seed'], 'left_ms': max(0, QUICK_MS - (t - row['issued'])), 'vs': vs}
+    if row['done']:
+        out['result'] = dict(json.loads(row['result']), **quick_stats(c, pid), again=True)
+    return 200, out
+
+
+def r_quick_answer(x):
+    pid, c = x.player['id'], x.c
+    row = c.execute('SELECT * FROM quick WHERE id = ? AND player = ?', (str(x.body.get('id')), pid)).fetchone()
+    if not row:
+        return 404, {'error': 'Duel inconnu.'}
+    if row['done']:
+        return 200, dict(json.loads(row['result']), **quick_stats(c, pid), again=True)
+    choice, claimed = x.body.get('choice'), x.body.get('ms')
+    if not isinstance(choice, int) or not -1 <= choice <= 3 or not isinstance(claimed, (int, float)):
+        return 400, {'error': 'Réponse invalide.'}
+    elapsed = max(1, NOW() - row['issued'])
+    ms = int(min(elapsed, max(1, elapsed - QUICK_GRACE, min(claimed, QUICK_MS * 2))))
+    if ms > QUICK_MS or elapsed > QUICK_MS + QUICK_GRACE:
+        choice, ms = -1, QUICK_MS
+    v = bridge({'op': 'quick', 'seed': row['seed'], 'choice': choice, 'ms': ms})
+    if not v.get('ok'):
+        return 503, {'error': v.get('error') or 'Vérificateur indisponible.'}
+    correct = bool(v['correct'])
+    res = {'choice': choice, 'ms': ms, 'correct': correct, 'victory': v['victory'], 'speed': v['speed'], 'total': v['total']}
+    if not quick_finish(c, row, res, v['total']):
+        c.rollback()
+        return 409, {'error': 'Réponse déjà enregistrée.'}
+    count(c, 'duel_done')
+    c.commit()
+    return 200, dict(res, **quick_stats(c, pid), again=False)
+
+
+def r_quick_share(x):
+    cur = x.c.execute('UPDATE quick SET shared = 1 WHERE id = ? AND player = ? AND done = 1 AND shared = 0', (str(x.body.get('id')), x.player['id']))
+    if cur.rowcount == 1:
+        count(x.c, 'share')
+    x.c.commit()
+    return 200, {'ok': True}
+
+
+def r_admin_stats(x):
+    if not _admin(x):
+        return 403, {'error': 'Accès réservé.'}
+    rows = x.c.execute('SELECT day, name, n FROM counters ORDER BY day DESC, name LIMIT 200').fetchall()
+    return 200, {'rows': [dict(r) for r in rows]}
+
+
 ROUTES = {
-    'GET /api/health': r_health, 'POST /api/signup': r_signup, 'POST /api/login': r_login, 'POST /api/logout': r_logout,
+    'POST /api/quick/start': r_quick_start, 'POST /api/quick/answer': r_quick_answer, 'POST /api/quick/share': r_quick_share, 'GET /api/admin/stats': r_admin_stats,
+    'GET /api/health': r_health, 'POST /api/signup': r_signup, 'POST /api/guest': r_guest, 'POST /api/upgrade': r_upgrade, 'POST /api/login': r_login, 'POST /api/logout': r_logout,
     'POST /api/recover/request': r_recover_request, 'POST /api/recover/confirm': r_recover_confirm, 'POST /api/code': r_code, 'POST /api/email': r_email,
     'POST /api/account/delete': r_delete, 'POST /api/admin/reset': r_admin_reset, 'POST /api/certify': r_certify,
     'GET /api/seed': r_seed, 'POST /api/submit': r_submit, 'GET /api/leaderboard': r_board, 'GET /api/me': r_me,
@@ -1686,7 +1919,88 @@ ROUTES = {
     'POST /api/look': r_look, 'POST /api/room/create': r_room_create, 'POST /api/room/join': r_room_join, 'POST /api/room/seat': r_room_seat, 'POST /api/room/leave': r_room_leave,
     'POST /api/room/start': r_room_start, 'GET /api/rooms': r_room_list, 'GET /api/room': r_room, 'GET /api/room/mine': r_room_mine, 'POST /api/room/move': r_room_move, 'POST /api/room/seed': r_room_seed,
 }
-PUBLIC = {'GET /api/health', 'POST /api/signup', 'POST /api/login', 'POST /api/recover/request', 'POST /api/recover/confirm', 'GET /api/leaderboard', 'GET /api/admin/review', 'POST /api/admin/decide', 'POST /api/admin/reset'}
+PUBLIC = {'GET /api/health', 'POST /api/signup', 'POST /api/guest', 'POST /api/login', 'POST /api/recover/request', 'POST /api/recover/confirm', 'GET /api/leaderboard', 'GET /api/admin/review', 'POST /api/admin/decide', 'POST /api/admin/reset', 'GET /api/admin/stats'}
+
+# ---------- Liens de défi (Duel éclair, v2.4) : aucune base, aucun Node, aucun stockage ----------
+GAME_URL = os.environ.get('GAME_URL', 'https://fazad-colab.github.io/Arene-Maths-/')
+OG_DIR = os.path.join(HERE, 'og')
+# Catégorie de chacune des 16 familles de la banque n°1 (même ordre que src/quick/traps.js : un test le vérifie)
+TRAP_CATS = ('reciproque', 'domaine', 'domaine', 'ordre', 'ensembles', 'series', 'series', 'reciproque',
+             'derivation', 'integration', 'domaine', 'domaine', 'algebre', 'reciproque', 'limites', 'suites')
+CHALLENGE = re.compile(r'^/d/([0-9a-z]{10})$')
+ANDROID_CERT = os.environ.get('ANDROID_CERT_SHA256', '')   # empreinte(s) de la clé de signature de l'APK : active les App Links
+ANDROID_PACKAGE = 'com.omnimath.arene'
+BOT_UA = re.compile(r'bot|crawl|spider|preview|facebookexternalhit|whatsapp|slack|curl|python', re.I)
+REDIRECT_JS = "location.replace(document.getElementById('go').href)"
+REDIRECT_HASH = base64.b64encode(hashlib.sha256(REDIRECT_JS.encode()).digest()).decode()
+
+
+def challenge_page(env):
+    path = env.get('PATH_INFO', '')
+    m = CHALLENGE.match(path)
+    row = None
+    if m:
+        c = db()
+        try:
+            row = quick_origin(c, m.group(1))
+            if row and env.get('REQUEST_METHOD') == 'GET' and not BOT_UA.search(env.get('HTTP_USER_AGENT', '')):
+                count(c, 'link_view')
+                c.commit()
+        finally:
+            c.close()
+    ok = row is not None
+    host = re.sub(r'[^A-Za-z0-9.:-]', '', env.get('HTTP_HOST', ''))
+    proto = 'http' if host.startswith(('127.0.0.1', 'localhost')) else 'https'
+    base = '%s://%s' % (proto, host)
+    if ok:
+        cat = TRAP_CATS[row['seed'] % len(TRAP_CATS)]
+        secs = ('%.1f' % (row['ms'] / 1000)).replace('.', ',')
+        title = 'Duel éclair : sauras-tu éviter le piège ?'
+        desc = 'Un ami te défie : %d points en %s s, vérifié par le serveur. Un piège, 30 secondes.' % (row['score'], secs)
+        target = GAME_URL + '?d=' + path[3:]
+    else:
+        cat = 'default'
+        title = 'Lien de défi non valide ou expiré'
+        desc = 'Ce lien est incomplet, inconnu ou a plus de 30 jours. Tu peux quand même jouer un Duel éclair.'
+        target = GAME_URL
+    esc = lambda v: v.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace('"', '&quot;')
+    img = '%s/og/%s.png' % (base, cat)
+    page = ('<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+            '<title>%(t)s</title><meta name="robots" content="noindex">'
+            '<meta property="og:type" content="website"><meta property="og:site_name" content="Arène Mathématique — OmniMath">'
+            '<meta property="og:title" content="%(t)s"><meta property="og:description" content="%(d)s">'
+            '<meta property="og:image" content="%(i)s"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">'
+            '<meta property="og:url" content="%(u)s"><meta name="twitter:card" content="summary_large_image">'
+            '<style>body{background:#0f1420;color:#e8edf7;font:18px system-ui;text-align:center;padding:40px 16px}a{color:#5ab0ff}</style></head>'
+            '<body><h1>%(t)s</h1><p>%(d)s</p><p><a id="go" href="%(g)s">Jouer</a></p>%(js)s</body></html>') % {
+        't': esc(title), 'd': esc(desc), 'i': esc(img), 'u': esc(base + (path if ok else '/')), 'g': esc(target),
+        'js': '<script>%s</script>' % REDIRECT_JS if ok else ''}
+    return (200 if ok else 404), page.encode()
+
+
+def static_reply(env, start, code, ctype, body, extra=()):
+    start('%d X' % code, [('Content-Type', ctype), ('Content-Length', str(len(body))), ('Cache-Control', 'public, max-age=%d' % (86400 if ctype == 'image/png' else 300)),
+                          ('X-Content-Type-Options', 'nosniff'), ('Strict-Transport-Security', 'max-age=31536000; includeSubDomains'), ('Referrer-Policy', 'no-referrer')] + list(extra))
+    return [b''] if env.get('REQUEST_METHOD') == 'HEAD' else [body]
+
+
+def public_page(env, start):
+    path = env.get('PATH_INFO', '')
+    if path == '/.well-known/assetlinks.json' and ANDROID_CERT:
+        body = json.dumps([{'relation': ['delegate_permission/common.handle_all_urls'], 'target': {'namespace': 'android_app', 'package_name': ANDROID_PACKAGE,
+                            'sha256_cert_fingerprints': [v.strip().upper() for v in ANDROID_CERT.split(',') if v.strip()]}}]).encode()
+        return static_reply(env, start, 200, 'application/json', body)
+    if path.startswith('/d/'):
+        code, body = challenge_page(env)
+        csp = "default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-%s'" % REDIRECT_HASH
+        return static_reply(env, start, code, 'text/html; charset=utf-8', body, [('Content-Security-Policy', csp)])
+    m = re.match(r'^/og/([a-z]+)\.png$', path)
+    if m and (m.group(1) in TRAP_CATS or m.group(1) == 'default'):
+        f = os.path.join(OG_DIR, m.group(1) + '.png')
+        if os.path.isfile(f):
+            with open(f, 'rb') as h:
+                return static_reply(env, start, 200, 'image/png', h.read())
+    return None
 
 
 def application(env, start):
@@ -1702,6 +2016,13 @@ def application(env, start):
     if method == 'OPTIONS':
         start('204 No Content', cors + [('Access-Control-Max-Age', '86400')])
         return [b'']
+    if method in ('GET', 'HEAD') and env.get('PATH_INFO', '').startswith(('/d/', '/og/', '/.well-known/')):
+        ip = (env.get('HTTP_X_FORWARDED_FOR', '').split(',')[0].strip() if TRUST_PROXY else '') or env.get('REMOTE_ADDR', '?')
+        if env.get('PATH_INFO', '').startswith('/d/') and limited('d:' + ip, LIMIT, 60_000):
+            return static_reply(env, start, 429, 'text/plain', b'Trop de requetes.')
+        page = public_page(env, start)   # pages publiques en lecture seule : ni base, ni compte
+        if page is not None:
+            return page
     c = None
     try:
         # HTTPS obligatoire (derrière le proxy de l'hébergeur, le schéma d'origine est dans X-Forwarded-Proto)

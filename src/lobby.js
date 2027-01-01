@@ -1,7 +1,7 @@
 // Lobby : un monde de maths animé, ton stick en grand au centre (tape dessus → roue d'emotes),
 // tes 2 coéquipiers à côté, un petit robot qui donne des astuces vraies. Aucune dépendance.
 import { t, L } from './i18n.js';
-import { $ } from './util.js';
+import { $, esc } from './util.js';
 import { getProfile, settings, saveSettings } from './store.js';
 import { drawRig, poseOf, DANCES } from './rig.js';
 import { EMOTES } from './wardrobe.js';
@@ -173,13 +173,28 @@ export function initLobby() {
   import('./screens/profile.js').then((m) => { $('lb-wd').onclick = () => m.openWardrobe(0); });
 
   // ---- mode + JOUER ----
-  // Chaque mode classé a son propre salon (monde, équipe, boutons) : « rb » = Classé Battle, « rc » = Classé Clash
-  const MODES = [['m-battle', 'm.battle'], ['m-free', 'm.free'], ['rb', 'm.rankedB'], ['rc', 'm.rankedC']];
-  const modeLabel = () => { const i = settings().lobbyMode ?? 0; $('lb-mode').textContent = t(MODES[i % 4][1]) + ' ▾'; };
-  $('lb-mode').onclick = () => { saveSettings({ lobbyMode: ((settings().lobbyMode ?? 0) + 1) % 4 }); sfx('click'); modeLabel(); };
+  // Modes du lobby (v2.3), comme le sélecteur de Free Fire : « JOUER » lance le mode choisi. Les deux premiers cherchent une partie EN LIGNE tout de suite
+  // (même niveau, 30 s puis des bots étiquetés) ; les autres se jouent hors ligne ou ouvrent un salon classé (salles, amis, classement).
+  const MODES = [
+    { id: 'qc', k: 'm.quickC', d: 'm.quickC.d', on: true, ico: '⚔' }, { id: 'qb', k: 'm.quickB', d: 'm.quickB.d', on: true, ico: '🤝' },
+    { id: 'rc', k: 'm.rankedC', d: 'm.rankedC.d', on: true, ico: '🏆' }, { id: 'rb', k: 'm.rankedB', d: 'm.rankedB.d', on: true, ico: '🏆' },
+    { id: 'm-battle', k: 'm.battle', d: 'm.battle.d', on: false, ico: '🔥' }, { id: 'm-free', k: 'm.free', d: 'm.free.d', on: false, ico: '🎮' },
+  ];
+  const cur = () => MODES[(settings().lobbyMode2 ?? 0) % MODES.length];
+  const modeLabel = () => { const m = cur(); $('lb-mode').textContent = `${m.ico} ${t(m.k)} ▾`; };
+  const closeModes = () => { const o = $('lb-modes'); if (o) o.remove(); };
+  $('lb-mode').onclick = () => {
+    sfx('click'); closeModes();
+    const o = document.createElement('div'); o.id = 'lb-modes';
+    o.innerHTML = `<div class="lb-mcard"><div class="lb-mhead"><h3>${esc(t('lb.pickmode'))}</h3><button class="ghost" id="lb-mx" aria-label="${esc(t('common.close'))}">✕</button></div><div class="lb-mlist">${MODES.map((m, i) => `<button data-i="${i}" class="${i === (settings().lobbyMode2 ?? 0) % MODES.length ? 'sel' : ''}"><span class="mi">${m.ico}</span><span class="mt"><b>${esc(t(m.k))}</b><small>${esc(t(m.d))}</small></span><i class="${m.on ? 'on' : 'off'}">${esc(t(m.on ? 'lb.online' : 'lb.offline'))}</i></button>`).join('')}</div></div>`;
+    $('menu').appendChild(o);
+    o.onclick = (e) => { if (e.target === o || e.target.closest('#lb-mx')) return closeModes(); const b = e.target.closest('[data-i]'); if (b) { saveSettings({ lobbyMode2: Number(b.dataset.i) }); sfx('click'); modeLabel(); closeModes(); } };
+  };
   $('lb-go').onclick = () => {
-    sfx('click'); closeWheel(); const id = MODES[(settings().lobbyMode ?? 0) % 4][0];
-    if (id.startsWith('m-')) $(id).click(); else document.dispatchEvent(new CustomEvent('omnimath:ranked', { detail: id === 'rb' ? 'battle' : 'clash' }));
+    sfx('click'); closeWheel(); closeModes(); const m = cur();
+    if (m.id.startsWith('m-')) $(m.id).click();
+    else if (m.id === 'qc' || m.id === 'qb') document.dispatchEvent(new CustomEvent('omnimath:ranked', { detail: { mode: m.id === 'qb' ? 'battle' : 'clash', match: true } }));
+    else document.dispatchEvent(new CustomEvent('omnimath:ranked', { detail: m.id === 'rb' ? 'battle' : 'clash' }));
   };
   document.addEventListener('omnimath:lang', modeLabel);
 

@@ -23,10 +23,35 @@ export function gate(onReady) {
 }
 const finish = () => { show('menu'); if (done) { const f = done; done = null; f(); } };
 
+// Écran d'accueil (v2.3) : le compte n'est PAS obligatoire. On joue tout de suite en invité (en ligne ou hors ligne), et on pourra créer un compte plus tard.
+export function welcome(onReady) {
+  if (onReady) done = onReady;
+  show('auth');
+  $('auth').innerHTML = `<div class="au-card au-wel"><div class="brand"><div class="logo">∑∫</div><h1>${esc(t('app.title'))}</h1><p class="sub">${esc(t('au.w.sub'))}</p></div>
+    <button id="au-guest" class="primary au-big">▶ ${esc(t('au.w.guest'))}<small>${esc(t('au.w.guest.hint'))}</small></button>
+    <div class="au-two"><button id="au-wl" class="au-big">🔑 ${esc(t('au.w.login'))}</button><button id="au-ws" class="au-big">✨ ${esc(t('au.w.signup'))}</button></div>
+    <label class="fine au-consent"><input id="au-ok" type="checkbox" ${RK.consented() ? 'checked' : ''}> ${esc(t('au.consent'))}</label>
+    <div class="row"><button id="au-legal" class="ghost">${esc(t('au.legal'))}</button></div>
+    <div id="au-msg" class="fine left au-msg" role="alert"></div></div>`;
+  $('au-legal').onclick = () => { openLegal(); $('page-back').onclick = () => welcome(); };
+  $('au-guest').onclick = async () => {
+    if (!$('au-ok').checked) return msg(t('au.err.consent'));
+    RK.markWelcomed(true); msg('…'); $('au-guest').disabled = true;
+    const job = RK.guestStart().catch(() => {});   // hors ligne : on joue quand même, l'invité sera créé plus tard
+    if (!done) await job;   // Duel éclair (hors ligne) : aucune attente du serveur
+    finish();
+  };
+  $('au-wl').onclick = () => { if (!$('au-ok').checked) return msg(t('au.err.consent')); view('login'); };
+  $('au-ws').onclick = () => { if (!$('au-ok').checked) return msg(t('au.err.consent')); view('signup'); };
+}
+// Une fonction qui a besoin du serveur : sans compte, l'invité est créé tout seul (si les conditions sont déjà acceptées), sinon on montre l'accueil
+export function need(onReady) { if (RK.loggedIn() || RK.consented()) return onReady?.(); welcome(onReady); }
+
 function shell(inner, tab) {
   show('auth');
   const tabs = tab ? `<div class="seg" id="au-tabs"><button data-v="login" class="${tab === 'login' ? 'sel' : ''}">${esc(t('au.tab.login'))}</button><button data-v="signup" class="${tab === 'signup' ? 'sel' : ''}">${esc(t('au.tab.signup'))}</button></div>` : '';
-  $('auth').innerHTML = `<div class="au-card"><div class="brand"><div class="logo">∑∫</div><h1>${esc(t('app.title'))}</h1><p class="sub">${esc(t('au.sub'))}</p></div>${tabs}${inner}<div id="au-msg" class="fine left au-msg" role="alert"></div></div>`;
+  $('auth').innerHTML = `<div class="au-card"><div class="brand"><div class="logo">∑∫</div><h1>${esc(t('app.title'))}</h1><p class="sub">${esc(t('au.sub'))}</p></div>${tabs}${inner}${tab ? `<div class="row"><button id="au-nog" class="ghost">← ${esc(t('au.w.back'))}</button></div>` : ''}<div id="au-msg" class="fine left au-msg" role="alert"></div></div>`;
+  if (tab) $('au-nog').onclick = () => welcome();
   if (tab) $('au-tabs').onclick = (e) => { const b = e.target.closest('[data-v]'); if (b) view(b.dataset.v); };
   wireEye($('auth'));
 }
@@ -98,8 +123,34 @@ function recover(step = 1) {
 }
 
 // ---------- Mon compte ----------
+function guestAccount() {
+  const s = RK.rkState();
+  const body = page(t('au.acc.title'), `<div class="goal">👤 <b>${esc(s.name ?? '?')}</b> · ${esc(t('au.g.is'))}</div><p class="fine left">${esc(t('au.g.why'))}</p>
+    <h3>${esc(t('au.g.up'))}</h3>${txt('au-p', t('au.pseudo'), 'maxlength="16"')}${pw('au-c', t('au.code'))}${pw('au-c2', t('au.code2'))}${eye('au-c,au-c2')}${mail('au-e', t('au.email'))}
+    <label class="fine au-consent"><input id="au-ok" type="checkbox" checked> ${esc(t('au.consent'))}</label>
+    <div class="row"><button id="au-go" class="primary">${esc(t('au.g.upgo'))}</button></div>
+    <div class="row"><button id="ac-login" class="ghost">${esc(t('au.w.login'))}</button><button id="ac-del" class="ghost danger">${esc(t('au.g.del'))}</button></div>
+    <div id="au-msg" class="fine left au-msg" role="alert"></div><p class="fine left">${esc(t('rk.privacy'))}</p>`, 'menu');
+  wireEye(body);
+  $('au-go').onclick = async () => {
+    const p = val('au-p'), c = val('au-c'), e = val('au-e').toLowerCase();
+    if (p.replace(/[^\p{L}\p{N}]/gu, '').length < 3) return msg(t('au.err.pseudo'));
+    const ce = codeErr(c); if (ce) return msg(ce);
+    if (c !== val('au-c2')) return msg(t('au.err.code2'));
+    if (!EMAIL.test(e)) return msg(t('au.err.email'));
+    if (!$('au-ok').checked) return msg(t('au.err.consent'));
+    msg('…'); $('au-go').disabled = true;
+    try { await RK.upgrade({ pseudo: p, code: c, email: e }); document.dispatchEvent(new Event('omnimath:signed')); openAccount(); }
+    catch (er) { msg(errText(er)); $('au-go').disabled = false; }
+  };
+  $('ac-login').onclick = () => { if (confirm(t('au.g.loginq'))) view('login'); };
+  $('ac-del').onclick = async () => { if (!confirm(t('au.g.delq'))) return; try { await RK.deleteAccount(''); } catch (er) { return msg(errText(er)); } welcome(); };
+}
+
 export async function openAccount() {
   const s = RK.rkState();
+  if (s.guest) return guestAccount();
+  if (!s.id) return welcome(() => {});
   const body = page(t('au.acc.title'), `<p class="fine left">👤 <b>${esc(s.name ?? '?')}</b></p><p id="ac-mail" class="fine left">…</p>
     <details class="bk-toc"><summary>${esc(t('au.acc.chcode'))}</summary>${pw('ac-old', t('au.acc.old'))}${pw('ac-new', t('au.acc.new'))}${eye('ac-old,ac-new')}<div class="row"><button id="ac-code" class="primary">${esc(t('au.acc.save'))}</button></div></details>
     <details class="bk-toc"><summary>${esc(t('au.acc.chmail'))}</summary>${pw('ac-mc', t('au.acc.old'))}${mail('ac-me', t('au.email'))}<div class="row"><button id="ac-mailgo" class="primary">${esc(t('au.acc.save'))}</button></div></details>
@@ -112,6 +163,6 @@ export async function openAccount() {
   const run = async (fn, btn) => { msg('…'); $(btn).disabled = true; try { await fn(); msg(t('au.acc.done')); } catch (e) { msg(errText(e)); } $(btn).disabled = false; };
   $('ac-code').onclick = () => { const n = val('ac-new'), ce = codeErr(n); if (ce) return msg(ce); run(async () => { await RK.changeCode(val('ac-old'), n); $('ac-old').value = ''; $('ac-new').value = ''; }, 'ac-code'); };
   $('ac-mailgo').onclick = () => { const e = val('ac-me').toLowerCase(); if (!EMAIL.test(e)) return msg(t('au.err.email')); run(async () => { const r = await RK.changeEmail(val('ac-mc'), e); $('ac-mail').textContent = t('au.acc.email', { e: r.email }); }, 'ac-mailgo'); };
-  $('ac-out').onclick = async () => { if (confirm(t('au.acc.outq'))) { await RK.logout(); gate(); } };
-  $('ac-del').onclick = () => { if (confirm(t('au.acc.delq'))) run(async () => { await RK.deleteAccount(val('ac-dc')); gate(); }, 'ac-del'); };
+  $('ac-out').onclick = async () => { if (confirm(t('au.acc.outq'))) { await RK.logout(); welcome(); } };
+  $('ac-del').onclick = () => { if (confirm(t('au.acc.delq'))) run(async () => { await RK.deleteAccount(val('ac-dc')); welcome(); }, 'ac-del'); };
 }

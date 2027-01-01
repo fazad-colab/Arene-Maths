@@ -37,7 +37,7 @@ export function xpFrom(pr, stats = {}) {
   const daily = Object.values(pr.daily ?? {}).reduce((a, d) => a + (d.stars ?? 0) * 25 + (d.dom ? 20 : 0) + (d.ser ? 20 : 0), 0);
   const trials = Object.values(pr.trials ?? {}).reduce((a, v) => a + (v.xp ?? 0), 0);
   const battle = sum(pr.battle, 'stars') * 40;
-  return stages + puzzles + daily + trials + battle + (stats.wins ?? 0) * 10;
+  return stages + puzzles + daily + trials + battle + (stats.wins ?? 0) * 10 + (pr.duel?.xp ?? 0);
 }
 export function rankOf(xp) {
   let i = 0;

@@ -29,14 +29,17 @@ import { openBook } from './screens/book.js';
 import { auditGame } from './sheriff.js';
 import { openPuzzleList, openTuto, openDaily, rankBanner } from './screens/puzzles.js';
 import { openCounter } from './screens/counter.js';
-import { gate, openAccount } from './screens/auth.js';
-import { loggedIn } from './ranked.js';
+import { gate, welcome, openAccount } from './screens/auth.js';
+import { loggedIn, welcomed as welcomedOnce } from './ranked.js';
 import * as RKC from './ranked.js';
 import { pvpLocal, slotId } from './pvp.js';
 import { sanitizeOutfit } from './wardrobe.js';
 import { duelResult } from './screens/salon.js';
 import { initFriends } from './friends.js';
 import { initTour } from './tour.js';
+import { openDuel } from './screens/quick.js';
+import { challengeIdFrom } from './quick/duel.js';
+import { isNative } from './native.js';
 import { openReplay, openHistory } from './screens/replay.js';
 import { openSettings, openSheet, openCodex, openHelp } from './screens/settings.js';
 
@@ -213,7 +216,7 @@ function initMenu() {
   $('m-battle').onclick = openBattleMenu;
   const rankedCtx = { startClash: (rk) => startGame(null, rk), startDuel };
   $('m-ranked').onclick = () => openRanked(rankedCtx, 'battle');
-  document.addEventListener('omnimath:ranked', (e) => openRanked(rankedCtx, e.detail));   // salons classés (un par mode), depuis le lobby
+  document.addEventListener('omnimath:ranked', (e) => { const d = e.detail; if (typeof d === 'string') openRanked(rankedCtx, d); else openRanked(rankedCtx, d.mode, { match: !!d.match }); });   // salons classés (un par mode), depuis le lobby
   $('m-forge').onclick = () => openForge();
   $('m-book').onclick = openBook;
   $('m-daily').onclick = openDaily;
@@ -223,6 +226,7 @@ function initMenu() {
   $('m-sheet').onclick = openSheet;
   $('m-set').onclick = openSettings;
   $('m-prof').onclick = openProfile;
+  $('lb-quick').onclick = () => openDuel();
   $('m-acc').onclick = openAccount;
   $('m-help').onclick = openHelp;
   $('setup-back').onclick = () => show('menu');
@@ -860,14 +864,33 @@ function boot() {
   $('pos').oninput = () => moveHuman(Xu(Number($('pos').value) / 100));
   window.addEventListener('resize', () => arena.resize());
   // Toute l'application est en paysage : au premier toucher, on tente le plein écran + verrouillage (le navigateur peut refuser)
-  document.addEventListener('pointerdown', () => { enterGameView(); music.arm(); }, { once: true });
+  const arm = () => { if (['duel', 'auth'].includes(document.body.dataset.screen)) return; document.removeEventListener('pointerdown', arm); enterGameView(); music.arm(); };   // l’accueil et le Duel éclair restent jouables en portrait
+  document.addEventListener('pointerdown', arm);
   applyI18n();
   initMenu();
   wire();
   document.addEventListener('omnimath:lang', () => { applyI18n(); });
-  // Compte obligatoire : sans session on arrive sur la connexion ; une session expirée y ramène aussi (le jeu hors ligne ne vérifie rien tant que la session est locale)
+  // Compte facultatif (v2.3) : au tout premier lancement, un écran d'accueil propose « Jouer en invité ». Un vrai compte dont la session a expiré revient à la connexion.
   document.addEventListener('omnimath:auth', () => gate());
-  if (!loggedIn()) gate();
+  // Duel éclair (v2.4) : piège immédiat au tout premier lancement, et pour tout lien de défi « ?d=… »
+  const challenge = new URLSearchParams(location.search).get('d');
+  if (challenge !== null) history.replaceState(null, '', location.pathname);
+  if (!loggedIn() && !welcomedOnce()) welcome(() => openDuel({ challenge }));
+  else if (challenge !== null) openDuel({ challenge });
+  // Application Android : un lien de défi ouvre directement l'application (App Links)
+  const App = isNative() ? window.Capacitor.Plugins?.App : null;
+  if (App) {
+    let last = null;
+    const openUrl = (url) => {
+      const id = challengeIdFrom(url);
+      if (!id || id === last) return;
+      if (['game', 'battle'].includes(document.body.dataset.screen) && !confirm(t('qd.leaveq'))) return;
+      last = id;
+      if (!loggedIn() && !welcomedOnce()) welcome(() => openDuel({ challenge: id })); else openDuel({ challenge: id });
+    };
+    App.addListener('appUrlOpen', (e) => openUrl(e.url));
+    App.getLaunchUrl().then((r) => openUrl(r?.url)).catch(() => {});
+  }
   // Garde-fou anti-blocage : si plus rien n'avance, on débloque la partie (pause oubliée, tour jamais terminé)
   setInterval(() => {
     if (!G || G.done || $('game').classList.contains('hidden')) return;

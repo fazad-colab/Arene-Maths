@@ -8,7 +8,7 @@ import { STAGES } from '../campaign.js';
 import { PUZZLES } from '../engine/puzzles.js';
 import { CLASSES } from '../classes.js';
 import { stickPreview } from '../arena.js';
-import { gate } from './auth.js';
+import { need } from './auth.js';
 import { sanitizeOutfit } from '../wardrobe.js';
 
 const errMsg = (e) => ({ INSECURE: t('rk.badurl'), NO_SERVER: t('rk.err.nosrv'), OFFLINE: t('rk.err.offline'), TIMEOUT: t('rk.err.timeout') }[e.message] ?? e.message);
@@ -45,7 +45,7 @@ function learningHTML() {
 }
 
 export async function openStats(pseudo = null) {
-  if (!RK.loggedIn()) return gate();
+  if (!RK.loggedIn() && !RK.consented()) return need(() => openStats(pseudo));
   const body = page(t('st.title'), `<p class="fine">${esc(t('rk.connecting'))}</p>`, 'menu');
   if (pseudo) $('page-back').onclick = () => openStats();
   const search = `<div class="st-search"><input id="st-q" type="text" maxlength="16" autocomplete="off" autocapitalize="off" placeholder="${esc(t('st.search'))}"><button id="st-go" class="ghost">🔍</button></div>`;
@@ -76,7 +76,7 @@ export async function openStats(pseudo = null) {
 }
 
 export async function openGuild(id = null) {
-  if (!RK.loggedIn()) return gate();
+  if (!RK.loggedIn() && !RK.consented()) return need(() => openGuild(id));
   const body = page(t('gd.title'), `<p class="fine">${esc(t('rk.connecting'))}</p>`, 'menu');
   try {
     if (id === null) { const me = await RK.player(); if (me.guild) id = me.guild.id; else return guildList(body, ''); }

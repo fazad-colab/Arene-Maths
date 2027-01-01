@@ -7,8 +7,8 @@ import { SKILLS } from '../battle/engine.js';
 import { clashWeapons, battleWeapons, forgeStore } from './forge.js';
 import { playBattle } from './battle.js';
 import * as RK from '../ranked.js';
-import { gate, openAccount } from './auth.js';
-import { openSalon, coopTeam, enterRoom } from './salon.js';
+import { welcome, openAccount } from './auth.js';
+import { openSalon, coopTeam, enterRoom, autoMatch } from './salon.js';
 
 const errMsg = (e) => ({ INSECURE: t('rk.badurl'), NO_SERVER: t('rk.err.nosrv'), OFFLINE: t('rk.err.offline'), TIMEOUT: t('rk.err.timeout') }[e.message] ?? e.message);
 const certOf = (w) => !!w.cert && w.certFor === RK.rkState().id;
@@ -17,20 +17,27 @@ export const certifiedClash = (level) => clashWeapons().filter(certOf);
 
 let ctx = null, lastSalon = 'battle';
 export const rankedCtx = () => ctx;
-export function openRanked(c, which) { ctx = c ?? ctx; if (which === 'battle' || which === 'clash') lastSalon = which; home(); }
+export function openRanked(c, which, opts = {}) { ctx = c ?? ctx; if (which === 'battle' || which === 'clash') lastSalon = which; home({ ...opts, mode: which }); }
 
 // ---------- accueil / connexion ----------
-async function home() {
+// opts.match : « JOUER » depuis le lobby = recherche de partie tout de suite (invité créé tout seul si besoin) ; hors ligne : on propose le jeu contre le Chérif
+async function home(opts = {}) {
   const st = RK.rkState();
   if (!st.url) return setup();
   const body = page(t('rk.title'), `<p class="fine">${esc(t('rk.connecting'))}</p>`, 'menu');
-  try { await RK.health(); } catch (e) { return fail(body, e); }
-  if (!st.id) return gate(() => menu());
+  try { await RK.health(); } catch (e) { return fail(body, e, opts); }
+  if (!st.id) {
+    if (!RK.consented()) return welcome(() => home(opts));
+    try { await RK.ensureSession(); } catch (e) { return fail(body, e, opts); }
+  }
   menu();
+  if (opts.match) autoMatch();
 }
-function fail(body, e) {
-  body.innerHTML = `<p class="goal">⚠ ${esc(errMsg(e))}</p><div class="row"><button id="rk-retry" class="primary">${esc(t('rk.retry'))}</button>${RK.rkState().fixed ? '' : `<button id="rk-srv" class="ghost">${esc(t('rk.changesrv'))}</button>`}</div>`;
-  $('rk-retry').onclick = home; if ($('rk-srv')) $('rk-srv').onclick = setup;
+function fail(body, e, opts = {}) {
+  const off = opts.match ? `<button id="rk-off" class="primary">🎮 ${esc(t('rk.playoff'))}</button>` : '';
+  body.innerHTML = `<p class="goal">⚠ ${esc(errMsg(e))}</p>${opts.match ? `<p class="fine left">${esc(t('rk.offline.hint'))}</p>` : ''}<div class="row">${off}<button id="rk-retry" class="${opts.match ? 'ghost' : 'primary'}">${esc(t('rk.retry'))}</button>${RK.rkState().fixed ? '' : `<button id="rk-srv" class="ghost">${esc(t('rk.changesrv'))}</button>`}</div>`;
+  $('rk-retry').onclick = () => home(opts); if ($('rk-srv')) $('rk-srv').onclick = setup;
+  if ($('rk-off')) $('rk-off').onclick = () => $(opts.mode === 'battle' ? 'm-battle' : 'm-free').click();
 }
 function setup() {
   const st = RK.rkState();

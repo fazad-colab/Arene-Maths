@@ -6,6 +6,8 @@ import crypto from 'node:crypto';
 import { verifyBattle, verifyClash, battlePoints, clashPoints } from '../src/verify.js';
 import { inspectChain, inspectExpr } from '../src/sheriff.js';
 import { pvpRun, pvpSummary, botEvents } from '../src/pvp.js';
+import { trapFromSeed } from '../src/quick/traps.js';
+import { scoreOf } from '../src/quick/duel.js';
 
 const SECRET = process.env.CHERIF_SECRET ?? '';
 const hmac = (s) => crypto.createHmac('sha256', SECRET).update(s).digest('base64url');
@@ -30,6 +32,9 @@ try {
     out = r.ok ? { ok: true, ...pvpSummary(m.cfg, r) } : { ok: false, reason: r.reason };
   } else if (m.op === 'pvp_bot') {   // coup d'un bot d'entraînement
     out = botEvents(m.cfg, m.log, ['facile', 'normal', 'difficile'].includes(m.diff) ? m.diff : 'facile');
+  } else if (m.op === 'quick') {   // duel éclair : le serveur note la réponse avec le même code que le jeu
+    const trap = trapFromSeed(m.seed), correct = !!trap.choices[m.choice]?.ok;
+    out = { ok: true, correct, ...scoreOf(correct, m.ms) };
   } else if (m.op === 'certify') {
     const w = m.weapon;
     if (!w || typeof w !== 'object') out = { error: 'Arme manquante.' };

@@ -7,12 +7,16 @@ const KEY = 'omnimath.rk';
 const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) ?? {}; } catch { return {}; } };
 const save = (o) => { try { localStorage.setItem(KEY, JSON.stringify(o)); } catch { /* stockage indisponible */ } };
 
-export const rkState = () => { const s = load(); return { url: RANKED_URL || s.url || '', id: s.id ?? null, key: s.key ?? null, name: s.name ?? null, fixed: !!RANKED_URL }; };
+export const rkState = () => { const s = load(); return { url: RANKED_URL || s.url || '', id: s.id ?? null, key: s.key ?? null, name: s.name ?? null, guest: !!s.guest, fixed: !!RANKED_URL }; };
 // Seules les adresses https:// sont acceptées (http:// uniquement pour des essais sur la machine locale)
 export const isSecureUrl = (u) => /^https:\/\/[^\s/]+/i.test(u) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(u);
 export const setServer = (url) => { const s = load(); const u = String(url || '').trim().replace(/\/+$/, ''); if (u !== (s.url ?? '')) { save({ url: u }); } else save({ ...s, url: u }); };
 export const CONSENT = '2026-12';   // version des conditions acceptées (doit correspondre au serveur)
-const clearSession = () => { const s = load(); save({ url: s.url }); };
+const clearSession = () => { const s = load(); save({ url: s.url, consent: s.consent, welcomed: s.welcomed }); };
+// Conditions acceptées sur cet appareil (une fois) et écran d'accueil déjà vu : le jeu se lance ensuite sans compte
+export const consented = () => load().consent === CONSENT;
+export const welcomed = () => !!load().welcomed;
+export const markWelcomed = (accepted) => save({ ...load(), welcomed: true, ...(accepted ? { consent: CONSENT } : {}) });
 export const loggedIn = () => !!rkState().id;
 
 async function call(method, path, { body, auth = true, timeout = 15000 } = {}) {
@@ -20,14 +24,16 @@ async function call(method, path, { body, auth = true, timeout = 15000 } = {}) {
   if (!st.url) throw new Error('NO_SERVER');
   if (!isSecureUrl(st.url)) throw new Error('INSECURE');
   const h = { 'content-type': 'application/json' };
-  if (auth && st.id) { h['x-player'] = st.id; h['x-key'] = st.key; }
+  if (auth && !st.id && consented() && path !== '/api/guest') { try { await ensureSession(); } catch { /* hors ligne : l'appel échouera ci-dessous */ } }
+  const st2 = rkState();
+  if (auth && st2.id) { h['x-player'] = st2.id; h['x-key'] = st2.key; }
   const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), timeout);
   try {
     const r = await fetch(st.url + path, { method, headers: h, body: body ? JSON.stringify(body) : undefined, signal: ctl.signal });
     let j = {}; try { j = await r.json(); } catch { /* corps vide */ }
     if (!r.ok) {
       const e = new Error(j.error || 'HTTP ' + r.status); e.status = r.status; e.data = j;
-      if (r.status === 401 && auth && st.id) { clearSession(); document.dispatchEvent(new Event('omnimath:auth')); }   // session expirée ou supprimée : retour à la connexion
+      if (r.status === 401 && auth && st2.id) { clearSession(); if (!st2.guest) document.dispatchEvent(new Event('omnimath:auth')); }   // un vrai compte expiré : retour à la connexion ; un invité est simplement recréé au besoin   // session expirée ou supprimée : retour à la connexion
       throw e;
     }
     return j;
@@ -38,8 +44,16 @@ async function call(method, path, { body, auth = true, timeout = 15000 } = {}) {
   } finally { clearTimeout(to); }
 }
 
+export const quickStart = (from) => call('POST', '/api/quick/start', { body: from ? { from } : {}, timeout: 9000 });
+export const quickAnswer = (id, choice, ms) => call('POST', '/api/quick/answer', { body: { id, choice, ms } });
+export const quickShare = (id) => call('POST', '/api/quick/share', { body: { id }, timeout: 6000 });
 export const health = () => call('GET', '/api/health', { auth: false, timeout: 8000 });
-const startSession = (r) => { save({ ...load(), id: r.id, key: r.key, name: r.name, lookSent: null }); try { document.dispatchEvent(new Event('omnimath:signed')); } catch { /* hors navigateur */ } return rkState(); };
+const startSession = (r) => { save({ ...load(), id: r.id, key: r.key, name: r.name, guest: !!r.guest, welcomed: true, consent: CONSENT, lookSent: null }); try { document.dispatchEvent(new Event('omnimath:signed')); } catch { /* hors navigateur */ } return rkState(); };
+// Invité (v2.3) : une session serveur sans pseudo choisi ni code ni e-mail ; on peut jouer en ligne tout de suite et créer un compte plus tard (upgrade)
+let guestJob = null;
+export const guestStart = () => (guestJob ??= call('POST', '/api/guest', { auth: false, body: { consent: CONSENT }, timeout: 9000 }).then(startSession).finally(() => { guestJob = null; }));
+export const ensureSession = async () => { if (loggedIn()) return rkState(); if (!consented()) throw new Error('NO_CONSENT'); return guestStart(); };
+export async function upgrade({ pseudo, code, email }) { const r = await call('POST', '/api/upgrade', { body: { pseudo, code, email, consent: CONSENT } }); save({ ...load(), name: r.name, guest: false }); return rkState(); }
 export const signup = async ({ pseudo, code, email }) => startSession(await call('POST', '/api/signup', { auth: false, body: { pseudo, code, email, consent: CONSENT } }));
 export const login = async (pseudo, code) => startSession(await call('POST', '/api/login', { auth: false, body: { pseudo, code } }));
 export async function logout() { try { await call('POST', '/api/logout', { timeout: 6000 }); } catch { /* hors ligne : on oublie quand même la session locale */ } clearSession(); }

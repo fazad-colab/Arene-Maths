@@ -13,7 +13,7 @@ export const T = (s) => {
   return `<code>${esc(s)}</code>`;
 };
 
-const SCREENS = ['menu', 'setup', 'game', 'end', 'page', 'battle', 'auth', 'salon'];
+const SCREENS = ['menu', 'setup', 'game', 'end', 'page', 'battle', 'auth', 'salon', 'duel'];
 export function show(id) {
   for (const s of SCREENS) $(s).classList.toggle('hidden', s !== id);
   document.body.classList.toggle('ingame', id === 'game');

@@ -42,17 +42,17 @@ function render(force = false) {
   const bd = $('fr-badge'); bd.textContent = st.inbox.length; bd.classList.toggle('hidden', !st.inbox.length);
   if (sig === st.sig && !force) return; st.sig = sig;
   const list = $('fr-list');
-  if (!st.friends.length) { list.innerHTML = `<p class="fr-empty">${esc(t('fr.empty'))}</p>`; return; }
+  if (!st.friends.length) { list.innerHTML = ''; return; }   // colonne vide = rien (le panneau Amis explique) : jamais de texte posé sur le décor
   list.innerHTML = st.friends.map((f) => {
     const [cls, key] = WHERE[f.where] ?? WHERE.off;
     return `<div class="fr-it ${cls} ${st.open === f.uid ? 'open' : ''}" data-uid="${f.uid}">
       <div class="fr-act"><button data-a="room" aria-label="${esc(t('fr.inv.room'))}">🎮<small>${esc(t('fr.inv.room'))}</small></button>${st.guild ? `<button data-a="guild" aria-label="${esc(t('fr.inv.guild'))}">🛡<small>${esc(t('fr.inv.guild'))}</small></button>` : ''}</div>
-      <div class="fr-bn"><canvas width="34" height="44"></canvas><div class="fr-tx"><b>${f.guild ? `<em>[${esc(f.guild)}]</em> ` : ''}${esc(f.name)}</b><small><i class="dot"></i>${esc(t(key))}</small></div></div></div>`;
-  }).join('') + `<p class="fr-hint">${esc(t('fr.swipe'))}</p>`;
+      <div class="fr-bn"><canvas width="44" height="56"></canvas><div class="fr-tx"><b>${f.guild ? `<em>[${esc(f.guild)}]</em> ` : ''}${esc(f.name)}</b><small><i class="dot"></i>${esc(t(key))}</small></div></div></div>`;
+  }).join('');
   list.querySelectorAll('.fr-it').forEach((el, i) => { avatar(el.querySelector('canvas'), st.friends[i].look); wire(el); });
 }
 // Glisser la bannière vers la gauche : les boutons d'invitation apparaissent derrière
-const REVEAL = 96;
+const REVEAL = 120;
 function wire(el) {
   const bn = el.querySelector('.fr-bn'), uid = el.dataset.uid;
   let x0 = 0, base = 0, dx = 0, moved = false, down = false;
@@ -131,33 +131,41 @@ async function poll(now = false) {
 }
 
 // ---------- panneau Amis ----------
-function openSheet() { st.sheet = true; $('fr-sheet').classList.remove('hidden'); drawSheet(); poll(true); }
+function openSheet() { st.sheet = true; if (st.inbox.length) st.tab = 'req'; $('fr-sheet').classList.remove('hidden'); drawSheet(); poll(true); }
 function closeSheet() { st.sheet = false; const s = $('fr-sheet'); if (s) s.classList.add('hidden'); }
 let found = null, query = '';
+st.tab = 'friends';
 function drawSheet() {
   const sh = $('fr-sheet'); if (!sh) return;
-  const rel = (r) => (r.rel === 'friend' ? `<span class="fr-tag">${esc(t('fr.isfriend'))}</span>` : r.rel === 'sent' ? `<span class="fr-tag">${esc(t('fr.requested'))}</span>` : `<button data-add="${r.uid}">${esc(t(r.rel === 'received' ? 'fr.accept' : 'fr.add'))}</button>`);
-  const dotOf = (w) => `<i class="dot ${(WHERE[w] ?? WHERE.off)[0]}"></i>`;
-  const keep = $('fr-q')?.value ?? query;
-  sh.innerHTML = `<div class="fr-card"><div class="fr-ct"><h3>👥 ${esc(t('fr.title'))}</h3><button id="fr-x" class="ghost" aria-label="${esc(t('common.close'))}">✕</button></div>
-    <div class="fr-id"><span>${esc(t('fr.myid'))}</span><b>#${esc(st.uid ?? '…')}</b><button id="fr-cp" class="ghost">📋</button></div>
-    <div class="st-search"><input id="fr-q" type="text" maxlength="20" autocomplete="off" autocapitalize="off" placeholder="${esc(t('fr.search'))}" value="${esc(keep)}"><button id="fr-go" class="ghost">🔍</button></div>
-    <div id="fr-res">${found ? (found.length ? found.map((r) => `<div class="fr-row"><canvas width="34" height="44" data-l="${esc(JSON.stringify(r.look ?? null))}"></canvas><div class="fr-tx"><b>${r.guild ? `<em>[${esc(r.guild)}]</em> ` : ''}${esc(r.name)}</b><small>${dotOf(r.where)}#${esc(r.uid)}</small></div>${rel(r)}</div>`).join('') : `<p class="fine">${esc(t('fr.nores'))}</p>`) : ''}</div>
-    ${st.inbox.length ? `<h4>${esc(t('fr.inbox'))}</h4>${st.inbox.map((i) => `<div class="fr-row"><div class="fr-tx"><b>${esc(inviteText(i))}</b></div><button class="primary" data-a="${i.id}:1">✓</button><button class="ghost" data-a="${i.id}:0">✕</button></div>`).join('')}` : ''}
-    <h4>${esc(t('fr.mine'))} (${st.friends.length})</h4>
-    ${st.friends.map((f) => `<div class="fr-row ${f.where === 'off' ? 'dim' : ''}"><canvas width="34" height="44" data-l="${esc(JSON.stringify(f.look ?? null))}"></canvas><div class="fr-tx"><b>${f.guild ? `<em>[${esc(f.guild)}]</em> ` : ''}${esc(f.name)}</b><small>${dotOf(f.where)}${esc(t((WHERE[f.where] ?? WHERE.off)[1]))} · #${esc(f.uid)}</small></div><button class="ghost danger" data-rm="${f.uid}" aria-label="${esc(t('fr.remove'))}">🗑</button></div>`).join('') || `<p class="fine">${esc(t('fr.empty'))}</p>`}
-    <div id="fr-msg" class="fine left"></div></div>`;
+  const rel = (r) => (r.rel === 'friend' ? `<span class="fr-tag">${esc(t('fr.isfriend'))}</span>` : r.rel === 'sent' ? `<span class="fr-tag">${esc(t('fr.requested'))}</span>` : `<button class="fr-b" data-add="${r.uid}">${esc(t(r.rel === 'received' ? 'fr.accept' : 'fr.add'))}</button>`);
+  const stat = (w) => { const [c, k] = WHERE[w] ?? WHERE.off; return `<span class="fr-st ${c}">${esc(t(k))}</span>`; };
+  const row = (o, right) => `<div class="fr-big ${o.where === 'off' ? 'dim' : ''} ${o.where ? (WHERE[o.where] ?? WHERE.off)[0] : ''}"><canvas width="44" height="56" data-l="${esc(JSON.stringify(o.look ?? null))}"></canvas><div class="fr-nm"><b>${o.guild ? `<em>[${esc(o.guild)}]</em> ` : ''}${esc(o.name)}</b><small>#${esc(o.uid)}</small></div>${o.where ? stat(o.where) : ''}<div class="fr-rt">${right}</div></div>`;
+  const tabs = [['friends', t('fr.mine') + ` ${st.friends.filter((f) => f.where !== 'off').length}/${st.friends.length}`], ['req', t('fr.inbox') + (st.inbox.length ? ` (${st.inbox.length})` : '')], ['add', t('fr.add')]];
+  let body = '';
+  if (st.tab === 'friends') body = st.friends.map((f) => row(f, `${f.where !== 'off' ? `<button class="fr-b" data-inv="room:${f.uid}" title="${esc(t('fr.inv.room'))}">🎮</button>` : ''}${st.guild ? `<button class="fr-b" data-inv="guild:${f.uid}" title="${esc(t('fr.inv.guild'))}">🛡</button>` : ''}<button class="fr-b danger" data-rm="${f.uid}" aria-label="${esc(t('fr.remove'))}">🗑</button>`)).join('') || `<div class="fr-none"><p>${esc(t('fr.empty'))}</p><button class="fr-b big" data-go="add">＋ ${esc(t('fr.add'))}</button></div>`;
+  else if (st.tab === 'req') body = st.inbox.map((i) => `<div class="fr-big"><canvas width="44" height="56" data-l="${esc(JSON.stringify(i.from.look ?? null))}"></canvas><div class="fr-nm"><b>${esc(inviteText(i))}</b></div><div class="fr-rt"><button class="fr-b ok" data-a="${i.id}:1">✓</button><button class="fr-b danger" data-a="${i.id}:0">✕</button></div></div>`).join('') || `<div class="fr-none"><p>${esc(t('fr.noreq'))}</p></div>`;
+  else body = `<div class="fr-id"><span>${esc(t('fr.myid'))}</span><b>#${esc(st.uid ?? '…')}</b><button id="fr-cp" class="fr-b">📋</button></div>
+    <div class="fr-find"><input id="fr-q" type="text" maxlength="20" autocomplete="off" autocapitalize="off" placeholder="${esc(t('fr.search'))}" value="${esc(query)}"><button id="fr-go" class="fr-b">🔍</button></div>
+    ${found ? (found.length ? found.map((r) => row(r, rel(r))).join('') : `<div class="fr-none"><p>${esc(t('fr.nores'))}</p></div>`) : `<p class="fr-hintbig">${esc(t('fr.swipe'))}</p>`}`;
+  sh.innerHTML = `<div class="fr-full"><nav class="fr-side"><h3>👥 ${esc(t('fr.title'))}</h3>${tabs.map(([k, l]) => `<button data-tab="${k}" class="${st.tab === k ? 'sel' : ''}">${esc(l)}${k === 'req' && st.inbox.length ? '<i></i>' : ''}</button>`).join('')}<div class="fr-sp"></div><button id="fr-x" class="fr-close">✕ ${esc(t('common.close'))}</button></nav>
+    <section class="fr-main"><div class="fr-scroll">${body}</div><div class="fr-foot"><span>${esc(t('fr.playwith'))}</span><button id="fr-sh" class="fr-b big">📤 ${esc(t('fr.share'))}</button></div><div id="fr-msg" class="fine left"></div></section></div>`;
   sh.querySelectorAll('canvas[data-l]').forEach((cv) => { let l = null; try { l = JSON.parse(cv.dataset.l); } catch { /* ignoré */ } avatar(cv, l); });
   const msg = (m) => { const b = $('fr-msg'); if (b) b.textContent = m; };
   $('fr-x').onclick = closeSheet;
   sh.onclick = (e) => { if (e.target === sh) closeSheet(); };
-  $('fr-cp').onclick = async () => { try { await navigator.clipboard.writeText('#' + st.uid); msg(t('fr.copied')); } catch { msg('#' + st.uid); } };
-  const go = async () => {
-    query = $('fr-q').value.trim(); if (!query) return;
-    try { found = (await RK.findPlayers(query)).rows; drawSheet(); } catch (e) { msg(errMsg(e)); }
+  sh.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => { st.tab = b.dataset.tab; drawSheet(); }; });
+  sh.querySelectorAll('[data-go]').forEach((b) => { b.onclick = () => { st.tab = b.dataset.go; drawSheet(); }; });
+  $('fr-sh').onclick = async () => {
+    const url = location.origin + location.pathname, text = t('fr.sharetx', { id: '#' + (st.uid ?? '') });
+    try { if (navigator.share) await navigator.share({ title: t('app.title'), text, url }); else { await navigator.clipboard.writeText(text + ' ' + url); msg(t('fr.copied')); } } catch { /* annulé */ }
   };
-  $('fr-go').onclick = go; $('fr-q').onkeydown = (e) => { if (e.key === 'Enter') go(); };
+  if ($('fr-cp')) $('fr-cp').onclick = async () => { try { await navigator.clipboard.writeText('#' + st.uid); msg(t('fr.copied')); } catch { msg('#' + st.uid); } };
+  if ($('fr-go')) {
+    const go = async () => { query = $('fr-q').value.trim(); if (!query) return; try { found = (await RK.findPlayers(query)).rows; drawSheet(); } catch (e) { msg(errMsg(e)); } };
+    $('fr-go').onclick = go; $('fr-q').onkeydown = (e) => { if (e.key === 'Enter') go(); };
+  }
   sh.querySelectorAll('[data-add]').forEach((b) => { b.onclick = async () => { b.disabled = true; try { const r = await RK.invite('friend', b.dataset.add); const f = found?.find((x) => x.uid === b.dataset.add); if (f) f.rel = r.friends ? 'friend' : 'sent'; poll(true); drawSheet(); } catch (e) { msg(errMsg(e)); b.disabled = false; } }; });
+  sh.querySelectorAll('[data-inv]').forEach((b) => { b.onclick = async () => { const [k, uid] = b.dataset.inv.split(':'); b.disabled = true; try { await RK.invite(k, uid); const f = st.friends.find((x) => x.uid === uid); msg(t(k === 'room' ? 'fr.sent.room' : 'fr.sent.guild', { n: f?.name ?? '' })); } catch (e) { msg(errMsg(e)); } b.disabled = false; }; });
   sh.querySelectorAll('[data-a]').forEach((b) => { b.onclick = () => { const [id, ok] = b.dataset.a.split(':'); const i = st.inbox.find((x) => x.id === Number(id)); if (i) answer(i, ok === '1'); }; });
   sh.querySelectorAll('[data-rm]').forEach((b) => { b.onclick = async () => { if (!confirm(t('fr.removeq'))) return; try { await RK.friendRemove(b.dataset.rm); poll(true); } catch (e) { msg(errMsg(e)); } }; });
 }

@@ -123,3 +123,9 @@ Jeu de combat tactique fondé sur de vraies lois mathématiques. 100 % hors lign
 - Le client du Classé n'accepte **que des adresses `https://`** (http:// seulement pour `localhost`, pour les essais).
 - Le serveur envoie `Strict-Transport-Security`, `Referrer-Policy`, `Content-Security-Policy`, `X-Content-Type-Options` ; `REQUIRE_HTTPS=1` refuse toute requête qui n'est pas arrivée en HTTPS ; CORS limité à `https://fazad-colab.github.io` et `https://localhost` (l'application Android).
 - Pack `Arene-v1.6.0-PACK.zip` : 1-GITHUB, 2-PYTHONANYWHERE, 3-DOCS + `LISEZMOI-DEPLOIEMENT.md`.
+
+## Duel éclair (v2.4.1)
+- En ligne : le serveur tire le piège, chronomètre, note (`/api/quick/start`, `/api/quick/answer`) ; hors ligne : entraînement non vérifié.
+- Lien de défi : `https://<serveur>/d/<identifiant>`, valable 30 jours. Banque : `src/quick/traps.js` (ne pas modifier l'ordre ni le tirage des familles publiées).
+- APK : `bash server/make-android-key.sh` (une fois) active la signature et les App Links.
+- Compteurs : `GET /api/admin/stats` (en-tête `X-Admin`). Contrôle du site : `python3 server/check_deploy.py`.

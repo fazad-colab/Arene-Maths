@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { trapFromSeed } from '../src/quick/traps.js';
 import { newBattle, start, input, tick, recStart, solve, targetOf, ctxFor, heroSkills, countIn } from '../src/battle/engine.js';
 
 const py = spawnSync('python3', ['--version']);
@@ -73,7 +74,7 @@ test('Python : lecture du fichier .env (mysite/.env) et pont bottle_app', { skip
 });
 
 test('Python : santé, inscription, authentification', { skip }, async () => {
-  assert.equal((await call('GET', '/api/health')).json.version, '2.2.0');
+  assert.equal((await call('GET', '/api/health')).json.version, '2.4.1');
   assert.equal((await call('GET', '/api/me')).status, 401);
   const p = await newPlayer('Ada Py');
   const r = await call('GET', '/api/me', { who: p });
@@ -635,4 +636,118 @@ test('Matching coop Battle : 30 s sans partenaire → partie avec bot sans score
   assert.equal(f.status, 'found'); assert.equal(f.room.kind, 'coop'); assert.equal(f.room.seats.filter((s) => s.bot).length, 1);
   const sd = await call('POST', '/api/room/seed', { who: a, body: { id: f.room.id } });
   assert.equal(sd.status, 200);
+});
+
+// ---------------- v2.3 : mode invité ----------------
+test('Invité : création sans compte, jeu en ligne, hors classements, mise à niveau en vrai compte', { skip }, async () => {
+  assert.equal((await call('POST', '/api/guest', { body: {} })).status, 400, 'conditions à accepter');
+  const g = (await call('POST', '/api/guest', { body: { consent: '2026-12' } })).json;
+  assert.match(g.name, /^Invité\d{4}$/); assert.equal(g.guest, true);
+  const me = (await call('GET', '/api/me', { who: g })).json; assert.equal(me.guest, true); assert.match(me.uid, /^\d{7}$/);
+  assert.equal((await call('POST', '/api/login', { body: { pseudo: g.name, code: '482915' } })).status, 401, 'pas de connexion par code pour un invité');
+  // jeu en ligne : salle, matching, bot
+  const h = (await call('POST', '/api/guest', { body: { consent: '2026-12' } })).json;
+  const room = await call('POST', '/api/room/create', { who: g, body: { kind: 'duel', size: 2, level: 1 } }); assert.equal(room.status, 200);
+  assert.equal((await call('POST', '/api/room/join', { who: h, body: { code: room.json.code } })).status, 200);
+  await call('POST', '/api/room/leave', { who: h, body: {} }); await call('POST', '/api/room/leave', { who: g, body: {} });
+  assert.equal((await call('POST', '/api/match/join', { who: g, body: { kind: 'duel', size: 2, level: 1 } })).status, 200);
+  await call('POST', '/api/match/leave', { who: g, body: {} });
+  // amis possibles, guildes non
+  const uh = (await call('GET', '/api/me', { who: h })).json.uid;
+  assert.equal((await call('POST', '/api/invite', { who: g, body: { kind: 'friend', uid: uh } })).status, 200);
+  assert.equal((await call('POST', '/api/guild/create', { who: g, body: { name: 'Invités Club', tag: 'IC' } })).status, 403);
+  // hors classement tant qu'on est invité
+  const s = (await call('GET', '/api/seed?mode=battle&ci=0', { who: g })).json;
+  setClock(clock + 120_000);
+  const r = await call('POST', '/api/submit', { who: g, body: { token: s.token, rec: bot(0, s.seed) } });
+  assert.equal(r.json.verdict, 'accepted');
+  let lb = (await call('GET', '/api/leaderboard?mode=battle')).json.rows; assert.ok(!lb.some((x) => x.name === g.name));
+  // mise à niveau : le pseudo et le code sont choisis, les points déjà gagnés comptent
+  const up = (o) => call('POST', '/api/upgrade', { who: g, body: { pseudo: 'Ex Invité', code: nextCode(), email: 'ex@exemple.km', consent: '2026-12', ...o } });
+  assert.equal((await up({ consent: undefined })).status, 400);
+  assert.equal((await up({ code: '123456' })).status, 400);
+  assert.equal((await up({ email: 'pas' })).status, 400);
+  const ok = await up({}); assert.equal(ok.status, 200, JSON.stringify(ok.json)); assert.equal(ok.json.name, 'Ex Invité');
+  assert.equal((await call('GET', '/api/me', { who: g })).json.guest, false);
+  assert.equal((await up({})).status, 409, 'déjà un vrai compte');
+  lb = (await call('GET', '/api/leaderboard?mode=battle')).json.rows; assert.ok(lb.some((x) => x.name === 'Ex Invité'));
+  assert.equal((await call('POST', '/api/guild/create', { who: g, body: { name: 'Anciens Invités', tag: 'AI' } })).status, 200);
+  // un invité supprime ses données sans code ; un autre invité ne peut pas prendre un pseudo existant
+  assert.equal((await call('POST', '/api/account/delete', { who: h, body: {} })).status, 200);
+  assert.equal((await call('GET', '/api/me', { who: h })).status, 401);
+  const k = (await call('POST', '/api/guest', { body: { consent: '2026-12' } })).json;
+  assert.equal((await call('POST', '/api/upgrade', { who: k, body: { pseudo: 'ex invite', code: nextCode(), email: 'k@exemple.km', consent: '2026-12' } })).status, 409, 'pseudo pris');
+});
+
+test('Invité : purge des invités inactifs depuis 60 jours', { skip }, async () => {
+  const g = (await call('POST', '/api/guest', { body: { consent: '2026-12' } })).json;
+  setClock(clock + 61 * 86_400_000);
+  await call('POST', '/api/guest', { body: { consent: '2026-12' } });
+  assert.equal((await call('GET', '/api/me', { who: g })).status, 401);
+});
+
+const guest = async () => { const r = await call('POST', '/api/guest', { body: { consent: '2026-12' } }); assert.equal(r.status, 200, JSON.stringify(r.json)); return r.json; };
+const goodIndex = (seed) => trapFromSeed(seed).choices.findIndex((c) => c.ok);
+const qstart = async (who, body = {}) => (await call('POST', '/api/quick/start', { who, body })).json;
+const answer = (who, body) => call('POST', '/api/quick/answer', { who, body });
+const open = (id, ua = 'Mozilla/5.0') => fetch(`http://127.0.0.1:${PORT}/d/${id}`, { headers: { 'user-agent': ua } });
+
+test('Duel vérifié : le serveur note, chronomètre et refuse toute seconde réponse', { skip }, async () => {
+  const a = await guest();
+  const d = await qstart(a);
+  assert.match(d.id, /^[0-9a-z]{10}$/); assert.equal(d.left_ms, 30000);
+  setClock(clock + 6000);
+  const r = await answer(a, { id: d.id, choice: goodIndex(d.seed), ms: 1, total: 200, score: 200, correct: true });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.ms, 4000, 'un temps annoncé de 1 ms ne descend pas sous le temps serveur moins 2 s');
+  assert.equal(r.json.total, 187); assert.equal(r.json.streak, 1); assert.equal(r.json.xp, 10);
+  const again = await answer(a, { id: d.id, choice: goodIndex(d.seed), ms: 100 });
+  assert.equal(again.json.again, true); assert.equal(again.json.total, 187); assert.equal(again.json.played, 1);
+});
+test('Duel vérifié : mauvaise réponse, retard, abandon et duel d’un autre', { skip }, async () => {
+  const a = await guest(), b = await guest();
+  let d = await qstart(a);
+  assert.equal((await answer(b, { id: d.id, choice: 0, ms: 10 })).status, 404, 'personne ne répond à la place d’un autre');
+  assert.equal((await answer(a, { id: d.id, choice: 9, ms: 10 })).status, 400);
+  let r = await answer(a, { id: d.id, choice: (goodIndex(d.seed) + 1) % 2, ms: 500 });
+  assert.equal(r.json.correct, false); assert.equal(r.json.total, 0);
+  d = await qstart(a); setClock(clock + 60_000);
+  r = await answer(a, { id: d.id, choice: goodIndex(d.seed), ms: 500 });
+  assert.equal(r.json.choice, -1, 'réponse tardive = temps écoulé'); assert.equal(r.json.total, 0);
+  d = await qstart(a); await answer(a, { id: d.id, choice: goodIndex(d.seed), ms: 500 });
+  await qstart(a); setClock(clock + 40_000); d = await qstart(a);   // question vue puis quittée
+  r = await answer(a, { id: d.id, choice: goodIndex(d.seed), ms: 500 });
+  assert.equal(r.json.streak, 1, 'un duel abandonné casse la série');
+  const first = await qstart(a); const resumed = await qstart(a);
+  assert.equal(resumed.id, first.id, 'recharger la page ne change pas de piège et ne relance pas le chrono');
+});
+test('Python : lien de défi non falsifiable, aperçu, expiration, compteurs', { skip }, async () => {
+  const url = `http://127.0.0.1:${PORT}`;
+  const a = await guest(), b = await guest();
+  const d = await qstart(a);
+  assert.equal((await open(d.id)).status, 404, 'pas de lien tant que le duel n’est pas fini');
+  await answer(a, { id: d.id, choice: goodIndex(d.seed), ms: 100 });
+  await call('POST', '/api/quick/share', { who: a, body: { id: d.id } });
+  const r = await open(d.id), html = await r.text();
+  assert.equal(r.status, 200); assert.match(r.headers.get('content-type'), /text\/html/);
+  assert.match(html, /vérifié par le serveur/); assert.ok(html.includes(`?d=${d.id}`));
+  const img = /og:image" content="([^"]+)"/.exec(html)[1];
+  const p = await fetch(img); assert.equal(p.status, 200); assert.equal(p.headers.get('content-type'), 'image/png');
+  assert.equal((await call('POST', '/api/quick/start', { who: a, body: { from: d.id } })).status, 409, 'on ne relève pas son propre défi');
+  const f = await qstart(b, { from: d.id });
+  assert.equal(f.seed, d.seed); assert.equal(f.vs.score, 200);
+  await answer(b, { id: f.id, choice: -1, ms: 100 });
+  assert.equal((await qstart(b, { from: d.id })).result.again, true, 'un défi ne se rejoue pas');
+  await open(d.id, 'WhatsApp/2.0');
+  for (const bad of ['zzzzzzzzzz', '1a-200-1', 'aaaaaaaaa%22%3E']) {
+    const x = await fetch(`${url}/d/${bad}`), t = await x.text();
+    assert.equal(x.status, 404, bad); assert.doesNotMatch(t, /<script/);
+  }
+  assert.equal((await call('GET', '/api/admin/stats')).status, 403);
+  const stats = (await call('GET', '/api/admin/stats', { admin: 'adm' })).json.rows;
+  const n = (k) => stats.filter((x) => x.name === k).reduce((s, x) => s + x.n, 0);
+  assert.equal(n('share'), 1); assert.equal(n('link_view'), 1, 'les aperçus de WhatsApp ne comptent pas'); assert.equal(n('challenge_start'), 1);
+  assert.deepEqual(Object.keys(stats[0]).sort(), ['day', 'n', 'name']);
+  setClock(clock + 31 * 86_400_000);
+  assert.equal((await open(d.id)).status, 404, 'expiré après 30 jours');
 });

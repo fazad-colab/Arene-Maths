@@ -1,6 +1,6 @@
 # Legal notices — Mathematical Arena
 
-*OmniMath app · version 2.2.0 · effective December 31, 2026*
+*OmniMath app · version 2.4.1 · effective January 1, 2027*
 
 ## 1. License: all rights reserved
 
@@ -25,10 +25,12 @@ These components remain under their own licenses, whose full texts are available
 
 ## 3. Privacy policy
 
-**In short: an account is required to play. It holds only what is needed: a nickname, a secret code (stored hashed) and an e-mail to recover your account.**
+**In short: an account is not required (guest mode). A full account holds only what is needed: a nickname, a secret code (stored hashed) and an e-mail to recover your account.**
 
-- **Account (required to play)**: at sign-up, the Arène server receives and keeps **only**: your **nickname**, your **secret code** (never in clear: it is irreversibly transformed), your **e-mail address** (used **only** to send you a recovery code when you ask for one, never for advertising and never passed to third parties), the **version of the terms** you accepted and the date. One e-mail can be used for at most 3 accounts. You can **change your code or e-mail**, **sign out** or **delete your account** at any time (My account): deletion erases your nickname, e-mail, sessions and ranked games from the server. After 5 wrong codes, sign-in is blocked for a few minutes to protect you.
-- **No ads, no usage analytics, no trackers.**
+- **Guest mode (v2.3)**: you can play offline without sending anything. To play online without an account, the server creates a **guest profile**: a random name (Invité0000), the creation date and your acceptance of the terms — **no e-mail, no code**. A guest appears in no public leaderboard and cannot join a guild. The profile is **deleted after 60 days of inactivity**, or immediately via My account → “Delete my data”. You can turn it into a full account at any time.
+- **Flash duel and challenge links (v2.4)**: Online, the server draws the trap, times it and marks the answer. It keeps, linked to your profile (guest or account): the trap, your answer, your time and score for at most **30 days**, and your totals (duels played, correct answers, streak, XP) as long as your profile exists. A challenge link only contains a random identifier: whoever opens it sees the score and time, never your nickname. The share card is made on your device and contains your nickname; it is only sent if you share it. Offline, nothing is sent.
+- **Full account (optional)**: at sign-up, the Arène server receives and keeps **only**: your **nickname**, your **secret code** (never in clear: it is irreversibly transformed), your **e-mail address** (used **only** to send you a recovery code when you ask for one, never for advertising and never passed to third parties), the **version of the terms** you accepted and the date. One e-mail can be used for at most 3 accounts. You can **change your code or e-mail**, **sign out** or **delete your account** at any time (My account): deletion erases your nickname, e-mail, sessions and ranked games from the server. After 5 wrong codes, sign-in is blocked for a few minutes to protect you.
+- **No ads, no trackers.** The server only keeps **anonymous daily counters** (challenge links opened, duels started and finished, challenges taken, shares): plain numbers, with no identifier, no IP address and no link to a person.
 - **Data stays on your device only** (the app’s local storage): your progress, stars, settings, profile (name, colors), forged weapons and match history. None of it is sent anywhere.
 - **Offline**: the first sign-in needs the internet; afterwards the session stays on your device and the app works without a network. The web version (GitHub Pages) simply loads the game files; the host (GitHub) may keep the usual technical logs (IP address) under its own policy.
 - **Voluntary exports**: if you tap “download” or “share” (results sheet, book, translation template), the file is created on your device and sent only to the app you choose.
