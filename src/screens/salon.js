@@ -13,6 +13,7 @@ import { CLASSES, classIndex } from '../classes.js';
 import { ROLES } from '../engine/game.js';
 import { roleOfSlot } from '../pvp.js';
 import * as RK from '../ranked.js';
+import { phrase, ordered } from '../phrases.js';
 import { rankBanner } from './puzzles.js';
 import { store } from '../store.js';
 import { playBattle } from './battle.js';
@@ -202,15 +203,25 @@ function launch(room) {
     playBattle({ ci: room.ci, team: false, role: 'alg', ranked: { seed: sd.seed, done: (rec, st) => send(sd.token, rec, 'battle', st, room.id) } });
   }).catch((e) => { say(errMsg(e)); });
 }
+// phrases dites dans la salle : bulle sur la place de celui qui parle
+function drawSays(r) {
+  for (const m of r.says ?? []) {
+    const seat = $('sl-panel').querySelector(`[data-seat="${m.slot}"]`);
+    if (!seat || seat.querySelector(`[data-say-id="${m.id}"]`)) continue;
+    seat.querySelectorAll('.sl-bubble').forEach((b) => b.remove());
+    const b = document.createElement('span'); b.className = 'sl-bubble'; b.dataset.sayId = m.id; b.textContent = phrase(m.k);
+    seat.appendChild(b); setTimeout(() => b.remove(), 6000);
+  }
+}
 function drawRoom() {
   const r = S.room; if (!r) return;
   const sig = JSON.stringify([r.state, r.public, r.seats.map((s) => [s.slot, s.name, s.host, s.bot, JSON.stringify(s.look)])]);
-  if (sig === S.sig) return; S.sig = sig;
+  if (sig === S.sig) { drawSays(r); return; } S.sig = sig;
   const duel = r.kind === 'duel', full = duel ? r.seats.length === r.size : r.seats.length >= 2;
   const seat = (slot) => {
     const s = r.seats.find((x) => x.slot === slot);
     const role = duel && r.size === 4 ? `<small>${esc(ROLES[roleOfSlot(4, slot)].name)}</small>` : '';
-    if (s) return `<div class="sl-seat ${s.me ? 'me' : ''} ${s.bot ? 'bot' : ''}">${s.host ? '👑 ' : ''}${s.bot ? '🤖 ' : ''}${esc(s.name)}${s.bot ? `<small>${esc(t('sl.bot'))}</small>` : role}${r.host && s.bot ? `<button class="sl-rmbot ghost" data-slot="${slot}" aria-label="−">✕</button>` : ''}</div>`;
+    if (s) return `<div data-seat="${slot}" class="sl-seat ${s.me ? 'me' : ''} ${s.bot ? 'bot' : ''}">${s.host ? '👑 ' : ''}${s.bot ? '🤖 ' : ''}${esc(s.name)}${s.bot ? `<small>${esc(t('sl.bot'))}</small>` : role}${r.host && s.bot ? `<button class="sl-rmbot ghost" data-slot="${slot}" aria-label="−">✕</button>` : ''}</div>`;
     return `<div class="sl-freebox"><button class="sl-free" data-slot="${slot}">＋ ${esc(t('sl.sit'))}${role}</button>${r.host && duel ? `<button class="sl-addbot ghost" data-slot="${slot}">🤖 ${esc(t('sl.addbot'))}</button>` : ''}</div>`;
   };
   const teams = duel
@@ -220,10 +231,13 @@ function drawRoom() {
   $('sl-s').textContent = info;
   $('sl-panel').innerHTML = `<div class="sl-code"><span>${esc(t('sl.codeis'))}</span><b>${esc(r.code)}</b><button id="sl-cp" class="ghost">📋</button></div>
     ${teams}
+    <div class="sl-says">${ordered().map((k) => `<button class="ghost" data-k="${k}">${esc(phrase(k))}</button>`).join('')}</div>
     <p class="fine left sl-rule">${esc(t(duel ? 'sl.rule.duel' : 'sl.rule.coop'))}</p>
     ${r.host ? `<label class="check"><input type="checkbox" id="sl-pubr" ${r.public ? 'checked' : ''}> 📣 ${esc(t('sl.publish'))}</label>` : ''}
     ${r.seats.some((x) => x.bot) ? `<p class="fine left">🤖 ${esc(t('sl.trainnote'))}</p>` : ''}
     <div class="sl-row">${r.host ? `<button id="sl-go" class="primary" ${full ? '' : 'disabled'}>▶ ${esc(t('sl.start'))}</button>` : `<span class="fine">${esc(t('sl.waithost'))}</span>`}<button id="sl-lv" class="ghost danger">${esc(t('sl.leave'))}</button></div><div id="sl-msg" class="fine left">${full ? '' : esc(t('sl.waiting'))}</div>`;
+  $('sl-panel').querySelector('.sl-says').onclick = async (e) => { const b = e.target.closest('[data-k]'); if (!b) return; try { await RK.say({ k: Number(b.dataset.k) }); tick(); } catch (er) { say(errMsg(er)); } };
+  drawSays(r);
   $('sl-lv').onclick = async () => { stopPoll(); await RK.roomLeave().catch(() => {}); S.room = null; home(); };
   $('sl-cp').onclick = async () => { try { if (navigator.share) await navigator.share({ title: t('app.title'), text: t('sl.sharetx', { c: r.code }) }); else await navigator.clipboard.writeText(r.code); say(t('sl.copied')); } catch { /* annulé */ } };
   if ($('sl-go')) $('sl-go').onclick = () => run(async () => { const x = await RK.roomStart(r.id); return x; });

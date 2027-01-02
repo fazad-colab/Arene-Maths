@@ -4,10 +4,13 @@
 import { t } from './i18n.js';
 import { $, esc } from './util.js';
 import * as RK from './ranked.js';
+import { isNative } from './native.js';
+import { GAME_URL } from './config.js';
+import { phrase, ordered } from './phrases.js';
 import { stickPreview } from './arena.js';
 import { sanitizeOutfit } from './wardrobe.js';
 
-const st = { friends: [], inbox: [], uid: null, guild: null, sig: '', open: null, toasted: new Set(), col: true, sheet: false, timer: 0, busy: false };
+const st = { blocked: [], talk: null, friends: [], inbox: [], uid: null, guild: null, sig: '', open: null, toasted: new Set(), col: true, sheet: false, timer: 0, busy: false };
 const SCREENS_ON = ['menu', 'salon'];
 const errMsg = (e) => ({ OFFLINE: t('rk.err.offline'), TIMEOUT: t('rk.err.timeout'), NO_SERVER: t('rk.err.nosrv'), INSECURE: t('rk.badurl') }[e.message] ?? e.message);
 const screen = () => document.body.dataset.screen || 'menu';
@@ -121,13 +124,20 @@ async function poll(now = false) {
   st.busy = true;
   try {
     const r = await RK.social();
-    st.uid = r.uid; st.guild = r.guild; st.friends = r.friends; st.inbox = r.inbox;
+    st.uid = r.uid; st.guild = r.guild; st.friends = r.friends; st.inbox = r.inbox; st.blocked = r.blocked ?? [];
+    for (const m of r.says ?? []) note(`${m.from.name} : ${phrase(m.k)}`);
     render();
     if (SCREENS_ON.includes(screen())) for (const i of st.inbox) if (!st.toasted.has(i.id)) { st.toasted.add(i.id); toastInvite(i); }
     if (st.sheet) drawSheet();
   } catch { /* hors ligne : on réessaie */ }
   st.busy = false;
   next(SCREENS_ON.includes(screen()) ? 5000 : 15000);
+}
+
+// ---------- lien d'invitation ----------
+const friendUrl = (uid) => `${/^https:/.test(location.origin) && !isNative() ? location.origin + location.pathname : GAME_URL}?ami=${uid ?? ''}`;
+export async function acceptFriendLink(uid) {
+  try { await RK.ensureSession(); await RK.invite('friend', uid); note(t('fr.linksent')); poll(true); } catch (e) { note(errMsg(e), true); }
 }
 
 // ---------- panneau Amis ----------
@@ -140,9 +150,11 @@ function drawSheet() {
   const rel = (r) => (r.rel === 'friend' ? `<span class="fr-tag">${esc(t('fr.isfriend'))}</span>` : r.rel === 'sent' ? `<span class="fr-tag">${esc(t('fr.requested'))}</span>` : `<button class="fr-b" data-add="${r.uid}">${esc(t(r.rel === 'received' ? 'fr.accept' : 'fr.add'))}</button>`);
   const stat = (w) => { const [c, k] = WHERE[w] ?? WHERE.off; return `<span class="fr-st ${c}">${esc(t(k))}</span>`; };
   const row = (o, right) => `<div class="fr-big ${o.where === 'off' ? 'dim' : ''} ${o.where ? (WHERE[o.where] ?? WHERE.off)[0] : ''}"><canvas width="44" height="56" data-l="${esc(JSON.stringify(o.look ?? null))}"></canvas><div class="fr-nm"><b>${o.guild ? `<em>[${esc(o.guild)}]</em> ` : ''}${esc(o.name)}</b><small>#${esc(o.uid)}</small></div>${o.where ? stat(o.where) : ''}<div class="fr-rt">${right}</div></div>`;
-  const tabs = [['friends', t('fr.mine') + ` ${st.friends.filter((f) => f.where !== 'off').length}/${st.friends.length}`], ['req', t('fr.inbox') + (st.inbox.length ? ` (${st.inbox.length})` : '')], ['add', t('fr.add')]];
+  const tabs = [['friends', t('fr.mine') + ` ${st.friends.filter((f) => f.where !== 'off').length}/${st.friends.length}`], ['req', t('fr.inbox') + (st.inbox.length ? ` (${st.inbox.length})` : '')], ['blocked', t('fr.blocked')], ['add', t('fr.add')]];
   let body = '';
-  if (st.tab === 'friends') body = st.friends.map((f) => row(f, `${f.where !== 'off' ? `<button class="fr-b" data-inv="room:${f.uid}" title="${esc(t('fr.inv.room'))}">🎮</button>` : ''}${st.guild ? `<button class="fr-b" data-inv="guild:${f.uid}" title="${esc(t('fr.inv.guild'))}">🛡</button>` : ''}<button class="fr-b danger" data-rm="${f.uid}" aria-label="${esc(t('fr.remove'))}">🗑</button>`)).join('') || `<div class="fr-none"><p>${esc(t('fr.empty'))}</p><button class="fr-b big" data-go="add">＋ ${esc(t('fr.add'))}</button></div>`;
+  if (st.tab === 'friends' && st.talk && st.friends.some((f) => f.uid === st.talk)) body = `<h4>💬 ${esc(st.friends.find((f) => f.uid === st.talk).name)}</h4><div class="phr">${ordered().map((k) => `<button class="fr-b" data-say="${k}">${esc(phrase(k))}</button>`).join('')}</div><button class="fr-b" data-talk="">← ${esc(t('fr.mine'))}</button>`;
+  else if (st.tab === 'friends') body = st.friends.map((f) => row(f, `<button class="fr-b" data-talk="${f.uid}" title="${esc(t('fr.say'))}">💬</button><button class="fr-b danger" data-block="${f.uid}" title="${esc(t('fr.block'))}">🚫</button>${f.where !== 'off' ? `<button class="fr-b" data-inv="room:${f.uid}" title="${esc(t('fr.inv.room'))}">🎮</button>` : ''}${st.guild ? `<button class="fr-b" data-inv="guild:${f.uid}" title="${esc(t('fr.inv.guild'))}">🛡</button>` : ''}<button class="fr-b danger" data-rm="${f.uid}" aria-label="${esc(t('fr.remove'))}">🗑</button>`)).join('') || `<div class="fr-none"><p>${esc(t('fr.empty'))}</p><button class="fr-b big" data-go="add">＋ ${esc(t('fr.add'))}</button></div>`;
+  else if (st.tab === 'blocked') body = st.blocked.length ? st.blocked.map((b) => `<div class="fr-big"><div class="fr-nm"><b>${esc(b.name)}</b></div><button class="fr-b" data-unblock="${esc(b.uid)}">${esc(t('fr.unblock'))}</button></div>`).join('') : `<div class="fr-none"><p>${esc(t('fr.noblock'))}</p></div>`;
   else if (st.tab === 'req') body = st.inbox.map((i) => `<div class="fr-big"><canvas width="44" height="56" data-l="${esc(JSON.stringify(i.from.look ?? null))}"></canvas><div class="fr-nm"><b>${esc(inviteText(i))}</b></div><div class="fr-rt"><button class="fr-b ok" data-a="${i.id}:1">✓</button><button class="fr-b danger" data-a="${i.id}:0">✕</button></div></div>`).join('') || `<div class="fr-none"><p>${esc(t('fr.noreq'))}</p></div>`;
   else body = `<div class="fr-id"><span>${esc(t('fr.myid'))}</span><b>#${esc(st.uid ?? '…')}</b><button id="fr-cp" class="fr-b">📋</button></div>
     <div class="fr-find"><input id="fr-q" type="text" maxlength="20" autocomplete="off" autocapitalize="off" placeholder="${esc(t('fr.search'))}" value="${esc(query)}"><button id="fr-go" class="fr-b">🔍</button></div>
@@ -152,11 +164,15 @@ function drawSheet() {
   sh.querySelectorAll('canvas[data-l]').forEach((cv) => { let l = null; try { l = JSON.parse(cv.dataset.l); } catch { /* ignoré */ } avatar(cv, l); });
   const msg = (m) => { const b = $('fr-msg'); if (b) b.textContent = m; };
   $('fr-x').onclick = closeSheet;
+  sh.querySelectorAll('[data-talk]').forEach((b) => { b.onclick = () => { st.talk = b.dataset.talk || null; drawSheet(); }; });
+  sh.querySelectorAll('[data-say]').forEach((b) => { b.onclick = async () => { b.disabled = true; try { await RK.say({ uid: st.talk, k: Number(b.dataset.say) }); msg(t('fr.said')); } catch (e) { msg(errMsg(e)); } b.disabled = false; }; });
+  sh.querySelectorAll('[data-block]').forEach((b) => { b.onclick = async () => { if (!confirm(t('fr.blockq'))) return; try { await RK.block(b.dataset.block); poll(true); } catch (e) { msg(errMsg(e)); } }; });
+  sh.querySelectorAll('[data-unblock]').forEach((b) => { b.onclick = async () => { try { await RK.block(b.dataset.unblock, false); poll(true); } catch (e) { msg(errMsg(e)); } }; });
   sh.onclick = (e) => { if (e.target === sh) closeSheet(); };
   sh.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => { st.tab = b.dataset.tab; drawSheet(); }; });
   sh.querySelectorAll('[data-go]').forEach((b) => { b.onclick = () => { st.tab = b.dataset.go; drawSheet(); }; });
   $('fr-sh').onclick = async () => {
-    const url = location.origin + location.pathname, text = t('fr.sharetx', { id: '#' + (st.uid ?? '') });
+    const url = friendUrl(st.uid), text = t('fr.sharetx', { id: '#' + (st.uid ?? '') });
     try { if (navigator.share) await navigator.share({ title: t('app.title'), text, url }); else { await navigator.clipboard.writeText(text + ' ' + url); msg(t('fr.copied')); } } catch { /* annulé */ }
   };
   if ($('fr-cp')) $('fr-cp').onclick = async () => { try { await navigator.clipboard.writeText('#' + st.uid); msg(t('fr.copied')); } catch { msg('#' + st.uid); } };

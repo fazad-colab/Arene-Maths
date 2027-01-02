@@ -38,10 +38,16 @@ import { duelResult } from './screens/salon.js';
 import { initFriends } from './friends.js';
 import { initTour } from './tour.js';
 import { openDuel } from './screens/quick.js';
+import { openMissions } from './screens/missions.js';
+import { installMaths } from './maths.js';
+import { acceptFriendLink } from './friends.js';
+import { steppers } from './steppers.js';
 import { challengeIdFrom } from './quick/duel.js';
 import { isNative } from './native.js';
 import { openReplay, openHistory } from './screens/replay.js';
 import { openSettings, openSheet, openCodex, openHelp } from './screens/settings.js';
+
+installMaths();
 
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* stockage indisponible */ } };
@@ -91,7 +97,7 @@ function openQuick(cat = 'greet') {
   $('qc-emotes').onclick = (ev) => { const b = ev.target.closest('[data-e]'); if (b) sendQuick('emote', b.dataset.e); };
   $('qc-list').innerHTML = msgsFor(getLang(), cat).map((x, i) => `<button data-i="${i}">${esc(x.replace(/\{n\}/g, foe?.name ?? ''))}</button>`).join('');
   $('qc-tabs').onclick = (e) => { const b = e.target.closest('[data-c]'); if (b) openQuick(b.dataset.c); };
-  $('qc-list').onclick = (e) => { const b = e.target.closest('[data-i]'); if (b) sendQuick(cat, b.textContent); };
+  $('qc-list').onclick = (e) => { const b = e.target.closest('[data-i]'); if (b) sendQuick(cat, msgsFor(getLang(), cat)[+b.dataset.i].replace(/\{n\}/g, foe?.name ?? '')); };
 }
 // Menu de jeu : réglages rapides sans quitter la partie (met en pause)
 function openGameMenu() {
@@ -118,6 +124,7 @@ function openGameMenu() {
   $('gm-perf').onchange = () => { saveSettings({ perf: $('gm-perf').value }); setPerfMode($('gm-perf').value); };
   box.querySelectorAll('[data-hud]').forEach((b) => { b.onclick = () => { saveSettings({ hud: Number(b.dataset.hud) }); applyHud(); box.querySelectorAll('[data-hud]').forEach((x) => x.classList.toggle('sel', x === b)); }; });
   const nx = document.createElement('button'); nx.className = 'ghost'; nx.textContent = t('gm.next'); nx.onclick = () => { music.next(); nx.textContent = `${t('gm.next')} · ${music.trackName()}`; }; box.appendChild(nx);
+  steppers(box);
   $('gmenu').classList.remove('hidden');
 }
 function closeGameMenu() { $('gmenu').classList.add('hidden'); setPaused(false); }
@@ -187,6 +194,7 @@ function openExplain() {
   if (!G || paused) return;
   setPaused(true);
   $('explain').classList.remove('hidden');
+  $('ex-empty').classList.toggle('hidden', !!($('log').children.length || $('ex-impact').textContent.trim()));
   document.querySelector('#explain .ex-card').scrollTop = 0;
 }
 function closeExplain() { $('explain').classList.add('hidden'); setPaused(false); }
@@ -227,6 +235,7 @@ function initMenu() {
   $('m-set').onclick = openSettings;
   $('m-prof').onclick = openProfile;
   $('lb-quick').onclick = () => openDuel();
+  $('lb-mis').onclick = openMissions;
   $('m-acc').onclick = openAccount;
   $('m-help').onclick = openHelp;
   $('setup-back').onclick = () => show('menu');
@@ -247,7 +256,7 @@ function initMenu() {
   $('btn-emote').onclick = toggleEmo;
   try { screen.orientation?.lock?.('landscape').catch(() => {}); } catch { /* ignoré */ }
   $('qc-close').onclick = closeQuick;
-  $('btn-resume').onclick = closeExplain; $('btn-resume2').onclick = closeExplain;
+  $('btn-resume').onclick = closeExplain;
   $('rot-go').onclick = () => document.body.classList.add('nolock');
   $('dlg-close').onclick = () => $('dlg').close();
 }
@@ -864,7 +873,7 @@ function boot() {
   $('pos').oninput = () => moveHuman(Xu(Number($('pos').value) / 100));
   window.addEventListener('resize', () => arena.resize());
   // Toute l'application est en paysage : au premier toucher, on tente le plein écran + verrouillage (le navigateur peut refuser)
-  const arm = () => { if (['duel', 'auth'].includes(document.body.dataset.screen)) return; document.removeEventListener('pointerdown', arm); enterGameView(); music.arm(); };   // l’accueil et le Duel éclair restent jouables en portrait
+  const arm = () => { if (['duel', 'auth', 'missions'].includes(document.body.dataset.screen)) return; document.removeEventListener('pointerdown', arm); enterGameView(); music.arm(); };   // l’accueil et le Duel éclair restent jouables en portrait
   document.addEventListener('pointerdown', arm);
   applyI18n();
   initMenu();
@@ -874,9 +883,11 @@ function boot() {
   document.addEventListener('omnimath:auth', () => gate());
   // Duel éclair (v2.4) : piège immédiat au tout premier lancement, et pour tout lien de défi « ?d=… »
   const challenge = new URLSearchParams(location.search).get('d');
-  if (challenge !== null) history.replaceState(null, '', location.pathname);
-  if (!loggedIn() && !welcomedOnce()) welcome(() => openDuel({ challenge }));
-  else if (challenge !== null) openDuel({ challenge });
+  const friend = /^\d{4,7}$/.exec(new URLSearchParams(location.search).get('ami') ?? '')?.[0];
+  if (challenge !== null || friend) history.replaceState(null, '', location.pathname);
+  const greet = () => { if (friend) acceptFriendLink(friend); };   // lien d'invitation : la demande d'ami part, l'autre l'accepte
+  if (!loggedIn() && !welcomedOnce()) welcome(() => { greet(); openDuel({ challenge }); });
+  else { greet(); if (challenge !== null) openDuel({ challenge }); }
   // Application Android : un lien de défi ouvre directement l'application (App Links)
   const App = isNative() ? window.Capacitor.Plugins?.App : null;
   if (App) {

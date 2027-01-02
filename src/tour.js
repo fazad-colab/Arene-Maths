@@ -11,6 +11,7 @@ const TOURS = {
     { sel: '#lb-mode', k: 'tour.mode' },
     { sel: '#lb-go', k: 'tour.go' },
     { sel: '#lb-quick', k: 'tour.quick' },
+    { sel: '#lb-mis', k: 'tour.mis' },
     { sel: '.lb-rail', k: 'tour.rail' },
     { sel: '#lb-wd', k: 'tour.wd' },
     { sel: '#lb-team', k: 'tour.team' },

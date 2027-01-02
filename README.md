@@ -120,7 +120,7 @@ Jeu de combat tactique fondé sur de vraies lois mathématiques. 100 % hors lign
 - Livre : épisode 11 « Le tribunal des parties » (FR/EN) + PDF mis à jour ; mentions légales : section Classé.
 
 ## v1.6.0 — Sécurité des requêtes et pack de déploiement
-- Le client du Classé n'accepte **que des adresses `https://`** (http:// seulement pour `localhost`, pour les essais).
+- Le client du Classé n'accepte **que des adresses `https://`** (aucune exception).
 - Le serveur envoie `Strict-Transport-Security`, `Referrer-Policy`, `Content-Security-Policy`, `X-Content-Type-Options` ; `REQUIRE_HTTPS=1` refuse toute requête qui n'est pas arrivée en HTTPS ; CORS limité à `https://fazad-colab.github.io` et `https://localhost` (l'application Android).
 - Pack `Arene-v1.6.0-PACK.zip` : 1-GITHUB, 2-PYTHONANYWHERE, 3-DOCS + `LISEZMOI-DEPLOIEMENT.md`.
 

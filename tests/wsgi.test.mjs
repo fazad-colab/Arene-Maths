@@ -74,7 +74,7 @@ test('Python : lecture du fichier .env (mysite/.env) et pont bottle_app', { skip
 });
 
 test('Python : santé, inscription, authentification', { skip }, async () => {
-  assert.equal((await call('GET', '/api/health')).json.version, '2.4.1');
+  assert.equal((await call('GET', '/api/health')).json.version, '2.8.0');
   assert.equal((await call('GET', '/api/me')).status, 401);
   const p = await newPlayer('Ada Py');
   const r = await call('GET', '/api/me', { who: p });
@@ -700,7 +700,7 @@ test('Duel vérifié : le serveur note, chronomètre et refuse toute seconde ré
   const r = await answer(a, { id: d.id, choice: goodIndex(d.seed), ms: 1, total: 200, score: 200, correct: true });
   assert.equal(r.status, 200, JSON.stringify(r.json));
   assert.equal(r.json.ms, 4000, 'un temps annoncé de 1 ms ne descend pas sous le temps serveur moins 2 s');
-  assert.equal(r.json.total, 187); assert.equal(r.json.streak, 1); assert.equal(r.json.xp, 10);
+  assert.equal(r.json.total, 187); assert.equal(r.json.streak, 1); assert.equal(r.json.xp, 11);
   const again = await answer(a, { id: d.id, choice: goodIndex(d.seed), ms: 100 });
   assert.equal(again.json.again, true); assert.equal(again.json.total, 187); assert.equal(again.json.played, 1);
 });
@@ -733,6 +733,10 @@ test('Python : lien de défi non falsifiable, aperçu, expiration, compteurs', {
   assert.match(html, /vérifié par le serveur/); assert.ok(html.includes(`?d=${d.id}`));
   const img = /og:image" content="([^"]+)"/.exec(html)[1];
   const p = await fetch(img); assert.equal(p.status, 200); assert.equal(p.headers.get('content-type'), 'image/png');
+  assert.match(img, /\/og\/q\/[0-9a-f]{16}\.png$/, 'l’aperçu montre la question posée');
+  assert.equal((await fetch(`${url}/og/default.png`, { headers: { 'x-forwarded-proto': 'http' } })).status, 403);
+  const moved = await fetch(`${url}/d/${d.id}`, { headers: { 'x-forwarded-proto': 'http' }, redirect: 'manual' });
+  assert.equal(moved.status, 301); assert.match(moved.headers.get('location'), /^https:/);
   assert.equal((await call('POST', '/api/quick/start', { who: a, body: { from: d.id } })).status, 409, 'on ne relève pas son propre défi');
   const f = await qstart(b, { from: d.id });
   assert.equal(f.seed, d.seed); assert.equal(f.vs.score, 200);
@@ -750,4 +754,155 @@ test('Python : lien de défi non falsifiable, aperçu, expiration, compteurs', {
   assert.deepEqual(Object.keys(stats[0]).sort(), ['day', 'n', 'name']);
   setClock(clock + 31 * 86_400_000);
   assert.equal((await open(d.id)).status, 404, 'expiré après 30 jours');
+});
+
+const missions = async (who) => (await call('GET', '/api/quick/missions', { who })).json;
+const claim = (who, key) => call('POST', '/api/quick/claim', { who, body: { key } });
+const play = async (who, right, bet) => {
+  const d = await qstart(who); setClock(clock + 3000);
+  const ok = goodIndex(d.seed);
+  return (await answer(who, { id: d.id, choice: right ? ok : (ok + 1) % 2, ms: 2000, bet })).json;
+};
+
+test('Pari : +3 ou −2 XP, jamais sous zéro, valeur inconnue refusée', { skip }, async () => {
+  const a = await guest();
+  assert.equal((await play(a, false, 'risk')).xp, 0, '1 − 2 : plancher à 0');
+  assert.equal((await play(a, true, 'risk')).gain, 13);
+  assert.equal((await play(a, false, 'risk')).gain, -1);
+  assert.equal((await play(a, true, 'safe')).gain, 11);
+  const d = await qstart(a);
+  assert.equal((await answer(a, { id: d.id, choice: 0, ms: 100, bet: 'x1000' })).status, 400);
+});
+test('Missions et succès : comptés par le serveur, réclamés une seule fois', { skip }, async () => {
+  const a = await guest(), b = await guest();
+  let m = await missions(a);
+  assert.equal(m.missions.length, 3); assert.equal(m.badges.length, 15);
+  assert.deepEqual(m.missions.map((x) => x.key), (await missions(b)).missions.map((x) => x.key), 'mêmes missions pour tous');
+  const first = m.badges.find((x) => x.key === 'a:duels:5');
+  assert.equal((await claim(a, first.key)).status, 409, 'pas avant l’objectif');
+  assert.equal((await claim(a, 'a:duels:1')).status, 404, 'on n’invente pas de mission');
+  let last;
+  for (let i = 0; i < 5; i++) last = await play(a, true, 'risk');
+  m = await missions(a);
+  assert.equal(m.badges.find((x) => x.key === first.key).n, 5);
+  const r = await claim(a, first.key);
+  assert.equal(r.status, 200, JSON.stringify(r.json)); assert.equal(r.json.gain, 20);
+  assert.equal((await claim(a, first.key)).status, 409, 'une seule fois');
+  assert.equal((await claim(b, first.key)).status, 409, 'les duels d’un autre ne comptent pas');
+  const easy = m.missions[0];
+  assert.equal(easy.n, easy.goal);
+  assert.equal((await claim(a, easy.key)).status, 200);
+  const xp = (await play(a, true, 'safe')).xp;
+  assert.equal(xp, last.xp + 20 + easy.xp + 10 + 2 * 5 + 1);
+  setClock(clock + 86_400_000);
+  assert.equal((await claim(a, easy.key)).status, 404, 'la mission d’hier n’est plus réclamable');
+  assert.equal((await missions(a)).missions[0].n, 0);
+});
+
+test('Profil : compté par le serveur, radar par notion, fair-play et historique', { skip }, async () => {
+  const a = await guest(), b = await guest();
+  await play(a, true, 'safe'); await play(a, false, 'safe');
+  const r = await call('GET', '/api/profile', { who: a });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.deepEqual(r.json.quick, { games: 2, wins: 1 });
+  assert.equal(r.json.radar.length, 4);
+  assert.equal(r.json.radar.reduce((n, x) => n + x.total, 0), 2);
+  assert.equal(r.json.fair.score, 100);
+  assert.equal(r.json.history.length, 2);
+  assert.equal((await call('GET', '/api/profile', { who: b })).json.quick.games, 0, 'chacun ne voit que ses parties');
+});
+
+const befriend = async (a, b) => { await call('POST', '/api/invite', { who: a, body: { kind: 'friend', uid: await uidOf(b) } }); await call('POST', '/api/invite', { who: b, body: { kind: 'friend', uid: await uidOf(a) } }); };
+const social = async (who) => (await call('GET', '/api/social', { who })).json;
+
+test('Phrases : liste fermée, entre amis, livrées une fois ; blocage silencieux', { skip }, async () => {
+  const { PHRASES } = await import('../src/phrases.js');
+  assert.equal(PHRASES.length, 16);
+  const a = await guest(), b = await guest(), ua = await uidOf(a), ub = await uidOf(b);
+  assert.equal((await call('POST', '/api/say', { who: a, body: { uid: ub, k: 0 } })).status, 403, 'pas amis : refusé');
+  await befriend(a, b);
+  assert.equal((await call('POST', '/api/say', { who: a, body: { uid: ub, k: 16 } })).status, 400);
+  assert.equal((await call('POST', '/api/say', { who: a, body: { uid: ub, k: 'salut' } })).status, 400, 'aucun texte libre');
+  assert.equal((await call('POST', '/api/say', { who: a, body: { uid: ub, k: 2 } })).status, 200);
+  assert.deepEqual((await social(b)).says.map((m) => m.k), [2]);
+  assert.deepEqual((await social(b)).says, []);
+  assert.equal((await call('POST', '/api/block', { who: b, body: { uid: ua } })).status, 200);
+  assert.equal((await social(b)).friends.length, 0); assert.equal((await social(b)).blocked.length, 1);
+  assert.equal((await call('POST', '/api/say', { who: a, body: { uid: ub, k: 1 } })).status, 200, 'le bloqué ne l’apprend pas');
+  assert.equal((await call('POST', '/api/invite', { who: a, body: { kind: 'friend', uid: ub } })).status, 200);
+  const s = await social(b); assert.deepEqual(s.says, []); assert.deepEqual(s.inbox, []);
+  await call('POST', '/api/block', { who: b, body: { uid: ua, on: false } });
+  assert.equal((await social(b)).blocked.length, 0);
+});
+test('Armoire : mêmes objets rares des deux côtés, refusés tant qu’ils ne sont pas gagnés', { skip }, async () => {
+  const { ITEMS } = await import('../src/wardrobe.js');
+  const { readFileSync } = await import('node:fs');
+  const py = readFileSync(new URL('../server/wsgi.py', import.meta.url), 'utf8');
+  const server = Object.fromEntries([...py.slice(py.indexOf('LOCKED = {'), py.indexOf('def mastery')).matchAll(/'(\w+)': \('(\w+)', (\d+)\)/g)].map((m) => [m[1], [m[2], Number(m[3])]]));
+  assert.deepEqual(server, Object.fromEntries(ITEMS.filter((i) => i.axis).map((i) => [i.id, [i.axis, i.need]])));
+  const a = await guest(), b = await guest();
+  await befriend(a, b);
+  await call('POST', '/api/look', { who: a, body: { color: '#93c5fd', outfit: { head: 'euler', face: 'glasses' } } });
+  assert.deepEqual((await social(b)).friends[0].look.outfit, { face: 'glasses' });
+});
+test('Salle : phrase visible de ceux qui y sont, cachée à qui a bloqué', { skip }, async () => {
+  const a = await guest(), b = await guest();
+  const room = (await call('POST', '/api/room/create', { who: a, body: { kind: 'duel', size: 2, level: 1 } })).json;
+  assert.equal((await call('POST', '/api/say', { who: b, body: { k: 10 } })).status, 409, 'hors salle');
+  await call('POST', '/api/room/join', { who: b, body: { id: room.id } });
+  await call('POST', '/api/say', { who: b, body: { k: 10 } });
+  const view = async () => (await call('GET', `/api/room?id=${room.id}`, { who: a })).json;
+  assert.deepEqual((await view()).says.map((s) => [s.slot, s.k]), [[1, 10]]);
+  await call('POST', '/api/block', { who: a, body: { uid: await uidOf(b) } });
+  assert.deepEqual((await view()).says, []);
+});
+
+test('Saison et boutique : prix identiques, jetons gagnés une fois, aucun achat sans solde', { skip }, async () => {
+  const { ITEMS } = await import('../src/wardrobe.js');
+  const { PETS } = await import('../src/pet.js');
+  const py = fs.readFileSync(new URL('../server/wsgi.py', import.meta.url), 'utf8');
+  const prices = Object.fromEntries([...py.slice(py.indexOf('PRICES = {'), py.indexOf('def owned')).matchAll(/'(\w+)': (\d+)/g)].map((m) => [m[1], Number(m[2])]));
+  assert.deepEqual(prices, Object.fromEntries([...ITEMS, ...PETS].filter((i) => i.price).map((i) => [i.id, i.price])));
+  const a = await guest();
+  const season = async () => (await call('GET', '/api/season', { who: a })).json;
+  const buy = (item) => call('POST', '/api/shop/buy', { who: a, body: { item } });
+  const take = (tier, month) => call('POST', '/api/season/claim', { who: a, body: { tier, month } });
+  let s = await season();
+  assert.equal(s.theme, 'suites'); assert.equal(s.balance, 0); assert.equal(s.n, 0);
+  assert.equal((await buy('pet_cube')).status, 409, 'sans jetons');
+  assert.equal((await buy('crown')).status, 404, 'objet hors boutique');
+  assert.equal((await take(0, s.month)).status, 409);
+  await call('POST', '/api/look', { who: a, body: { color: '#93c5fd', outfit: { top: 'tee_pi' } } });
+  let mine = 0;
+  for (let i = 0; i < 110 && mine < 10; i++) {
+    const d = await qstart(a); setClock(clock + 3000);
+    const trap = trapFromSeed(d.seed);
+    await answer(a, { id: d.id, choice: goodIndex(d.seed), ms: 2000 });
+    if (['suites', 'series'].includes(trap.cat)) mine++;
+  }
+  s = await season();
+  assert.equal(mine, 10); assert.equal(s.n, 10);
+  assert.equal((await take(0, '2020-01')).status, 404, 'mauvais mois');
+  assert.equal((await take(0, s.month)).json.balance, 30);
+  assert.equal((await take(0, s.month)).status, 409, 'une seule fois');
+  assert.equal((await take(1, s.month)).json.balance, 90);
+  const [x, y] = await Promise.all([buy('pet_cube'), buy('pet_cube')]);
+  assert.deepEqual([x.status, y.status].sort(), [200, 409], 'un seul achat');
+  s = await season(); assert.equal(s.balance, 30); assert.deepEqual(s.owned, ['pet_cube']);
+  // la maîtrise et la saison survivent à l’effacement des vieux duels (30 jours)
+  const before = (await call('GET', '/api/profile', { who: a })).json.mastery;
+  setClock(clock + 40 * 86_400_000);
+  await qstart(a);
+  assert.deepEqual((await call('GET', '/api/profile', { who: a })).json.mastery, before);
+  s = await season(); assert.equal(s.n, 0, 'nouveau mois'); assert.equal(s.balance, 30, 'jetons conservés');
+});
+
+test('Saison : un défi reçu ne compte pas pour la maîtrise', { skip }, async () => {
+  const a = await guest(), b = await guest();
+  const d = await qstart(a); setClock(clock + 3000);
+  await answer(a, { id: d.id, choice: goodIndex(d.seed), ms: 2000 });
+  const f = await qstart(b, { from: d.id }); setClock(clock + 3000);
+  assert.equal((await answer(b, { id: f.id, choice: goodIndex(f.seed), ms: 2000 })).json.correct, true);
+  const sum = async (who) => Object.values((await call('GET', '/api/profile', { who })).json.mastery).reduce((p, q) => p + q, 0);
+  assert.equal(await sum(b), 0);
 });

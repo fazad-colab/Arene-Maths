@@ -4,7 +4,7 @@ Crée un invité de test, joue un duel, vérifie le lien de défi, puis supprime
 import json, sys, urllib.request, urllib.error
 
 BASE = (sys.argv[1] if len(sys.argv) > 1 else 'https://arenemaths.pythonanywhere.com').rstrip('/')
-VERSION = '2.4.1'
+VERSION = '2.8.0'
 who, failed = {}, []
 
 
@@ -40,9 +40,21 @@ try:
             check('réponse notée par le serveur (Node)', s == 200 and 'total' in json.loads(b), b)
             s, b, _ = call('/d/' + qid)
             check('page du lien de défi', s == 200 and b'og:image' in b, s)
+            game = b.split(b'id="go" href="')[-1].split(b'"')[0].decode()
+            try:
+                with urllib.request.urlopen(game, timeout=40) as r:
+                    check('le lien mène bien au jeu', r.status == 200, game)
+            except Exception as e:  # noqa: BLE001
+                check('le lien mène bien au jeu', False, '%s : %s' % (game, e))
             img = b.split(b'og:image" content="')[-1].split(b'"')[0].decode()
             s2, _, h = call(img.replace(BASE, '')) if img.startswith(BASE) else (0, b'', {})
             check('image d’aperçu', s2 == 200 and h.get('Content-Type') == 'image/png', img)
+        s, b, _ = call('/api/profile')
+        check('profil personnel', s == 200 and len(json.loads(b).get('radar', [])) == 4, b)
+        s, b, _ = call('/api/quick/missions')
+        check('missions du jour', s == 200 and len(json.loads(b).get('missions', [])) == 3, b)
+        s, b, _ = call('/api/season')
+        check('saison et boutique', s == 200 and len(json.loads(b).get('tiers', [])) == 3, b)
         s, b, _ = call('/api/account/delete', {})
         if s != 200:
             print('      (invité de test non supprimé : il sera purgé automatiquement)')

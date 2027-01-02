@@ -34,7 +34,7 @@ try {
     out = botEvents(m.cfg, m.log, ['facile', 'normal', 'difficile'].includes(m.diff) ? m.diff : 'facile');
   } else if (m.op === 'quick') {   // duel éclair : le serveur note la réponse avec le même code que le jeu
     const trap = trapFromSeed(m.seed), correct = !!trap.choices[m.choice]?.ok;
-    out = { ok: true, correct, ...scoreOf(correct, m.ms) };
+    out = { ok: true, correct, cat: trap.cat, ...scoreOf(correct, m.ms), img: crypto.createHash('sha256').update(trap.q.fr).digest('hex').slice(0, 16) };
   } else if (m.op === 'certify') {
     const w = m.weapon;
     if (!w || typeof w !== 'object') out = { error: 'Arme manquante.' };

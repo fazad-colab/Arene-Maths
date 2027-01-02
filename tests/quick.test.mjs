@@ -2,7 +2,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { trapFromSeed, familyCat, FAMILIES, CATS } from '../src/quick/traps.js';
+import crypto from 'node:crypto';
+import { texQuestion, texChoice } from '../src/quick/tex.js';
+import { trapFromSeed, FAMILIES, CATS } from '../src/quick/traps.js';
 import { isChallengeId, challengeIdFrom, challengeUrl, scoreOf, record, emptyDuel, newSeed } from '../src/quick/duel.js';
 
 const SEEDS = Array.from({ length: FAMILIES * 400 }, (_, i) => i);
@@ -85,9 +87,18 @@ test('série, XP et piège déjà joué', () => {
 test('nouvelle graine : évite les familles récentes', () => {
   for (let i = 0; i < 50; i++) { const s = newSeed([0, 1, 2, 3, 4, 5]); assert.ok(s % FAMILIES > 5); }
 });
-test('serveur : les catégories d’aperçu suivent l’ordre de la banque, avec une image chacune', () => {
-  const py = fs.readFileSync('server/wsgi.py', 'utf8');
-  const list = [...py.match(/TRAP_CATS = \(([^)]*)\)/)[1].matchAll(/'([a-z]+)'/g)].map((m) => m[1]);
-  assert.deepEqual(list, Array.from({ length: FAMILIES }, (_, f) => familyCat(f)));
-  for (const c of new Set([...list, 'default'])) assert.ok(fs.existsSync(`server/og/${c}.png`), c);
+test('aperçu : chaque question possible a son image, et rien d’autre', () => {
+  const names = new Set();
+  for (let s = 0; s < FAMILIES * 4000; s++) names.add(crypto.createHash('sha256').update(trapFromSeed(s).q.fr).digest('hex').slice(0, 16) + '.png');
+  assert.deepEqual(fs.readdirSync('server/og/q').sort(), [...names].sort());
+  assert.ok(fs.existsSync('server/og/default.png'));
+});
+test('écriture mathématique : toutes les formules sont valides pour KaTeX', () => {
+  for (const s of SEEDS) {
+    const p = trapFromSeed(s);
+    for (const l of ['fr', 'en']) for (const x of [texQuestion(p)[l], ...p.choices.map((c) => texChoice(c)[l])]) {
+      assert.equal((x.match(/\$/g) ?? []).length % 2, 0, x);
+      for (const [i, part] of x.split('$').entries()) if (i % 2) assert.doesNotMatch(part, /[√πℝℂ∅∞−²³]|undefined|NaN/, x);
+    }
+  }
 });

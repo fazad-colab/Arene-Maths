@@ -83,7 +83,8 @@ export function setAllOpacity(n, o) {
 }
 
 // Place un élément selon son bloc : l'ancrage suit la position, le bloc reste donc entièrement dans l'écran.
-const MH = { me: 24, foe: 24, impact: 26, hand: 38, teams: 32, top: 12, pos: 12 };
+const low = typeof window !== 'undefined' && window.innerHeight <= 420;   // paysage bas : la carte d'un combattant ne doit pas être coupée
+const MH = { me: low ? 33 : 24, foe: low ? 33 : 24, impact: 26, hand: 38, teams: 32, top: 12, pos: 12 };
 export function place(el, b, inset = 6, k = null, live = true) {
   const m = ((50 - b.x) / 50) * inset, m2 = ((50 - b.y) / 50) * inset;
   el.style.left = `calc(${b.x}% + ${m}px)`;

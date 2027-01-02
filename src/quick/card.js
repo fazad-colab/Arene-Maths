@@ -8,7 +8,7 @@ const wrap = (g, text, maxW) => {
   if (line) out.push(line);
   return out;
 };
-export function drawCard(canvas, { title, cat, question, name, time, points, cta, url, proof, tall = true }) {
+export function drawCard(canvas, { title, cat, question, name, time, points, cta, url, proof, art, tall = true }) {
   const W = 1080, H = tall ? 1920 : 1080; canvas.width = W; canvas.height = H;
   const g = canvas.getContext('2d');
   const bg = g.createLinearGradient(0, 0, 0, H); bg.addColorStop(0, '#16213a'); bg.addColorStop(1, '#0b101b');
@@ -22,9 +22,15 @@ export function drawCard(canvas, { title, cat, question, name, time, points, cta
   const boxY = Y(470), boxH = Y(720);
   g.fillStyle = '#1a2133'; g.beginPath(); g.roundRect(60, boxY, W - 120, boxH, 40); g.fill();
   g.strokeStyle = '#2f3b58'; g.lineWidth = 4; g.stroke();
+  if (art) {   // bande centrale de l'image : la question seule
+    const w = W - 140, h = w * 370 / 1200;
+    g.fillStyle = '#0f1420'; g.beginPath(); g.roundRect(70, boxY + 10, w, boxH - 20, 30); g.fill();
+    g.drawImage(art, 0, 150, 1200, 370, 70, boxY + (boxH - h) / 2, w, h);
+  } else {
   let size = tall ? 66 : 52, lines;
   do { g.font = `700 ${size}px system-ui, sans-serif`; lines = wrap(g, question, W - 220); size -= 4; } while (lines.length * (size * 1.4) > boxH - 60 && size > 28);
   g.fillStyle = '#fff'; lines.forEach((l, i) => g.fillText(l, W / 2, boxY + boxH / 2 + (i - (lines.length - 1) / 2) * size * 1.45));
+  }
   line(`${name} — ${time}`, Y(1310), 56, '#4ade80');
   line(points, Y(1400), 46, '#93a0bd', 600);
   line(cta, Y(1580), 62, '#e8edf7');

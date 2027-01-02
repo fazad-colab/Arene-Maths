@@ -1,5 +1,5 @@
 // Statistiques d'un joueur (les siennes ou celles d'un autre) et guildes.
-import { t, L } from '../i18n.js';
+import { t, L, getLang } from '../i18n.js';
 import { $, esc, page } from '../util.js';
 import * as RK from '../ranked.js';
 import { progress, stats, getCodex, getProfile } from '../store.js';
@@ -73,6 +73,53 @@ export async function openStats(pseudo = null) {
   if (d.guild) $('st-guild').onclick = () => openGuild(d.guild.id);
   const inv = (kind, id) => { if (!$(id)) return; $(id).onclick = async () => { try { await RK.invite(kind, d.uid); $('st-fm').textContent = t(kind === 'friend' ? 'fr.requested' : 'fr.sent.guild', { n: d.name }); } catch (e) { $('st-fm').textContent = errMsg(e); } }; };
   inv('friend', 'st-fr'); inv('guild', 'st-gi');
+  if (d.self) {
+    const main = document.createElement('div'); main.className = 'pf-main';
+    main.append(...body.childNodes); body.append(main);
+    await mountProfile(body, main);
+  }
+}
+
+// ---------- Mon profil (v2.6) : rubriques à gauche ----------
+const TABS = [['all', '📊'], ['skills', '🕸'], ['hist', '🕘'], ['fair', '🤝']];
+const AXIS = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+const RADAR_MIN = 3;   // sous 3 réponses, aucun pourcentage : trop peu pour être honnête
+
+function radarSVG(radar) {
+  const pt = (i, r) => `${(160 + AXIS[i][0] * r).toFixed(1)},${(130 + AXIS[i][1] * r).toFixed(1)}`;
+  const ring = (r) => `<polygon points="${[0, 1, 2, 3].map((i) => pt(i, r)).join(' ')}" fill="none" stroke="#2a3550"/>`;
+  const shape = radar.map((a, i) => pt(i, a.total >= RADAR_MIN ? (95 * a.right) / a.total : 0)).join(' ');
+  const label = (a, i) => `<text x="${160 + AXIS[i][0] * 104}" y="${134 + AXIS[i][1] * 112}" fill="#cfe0ff" font-size="13" text-anchor="${['middle', 'start', 'middle', 'end'][i]}">${esc(t(`pf.ax.${a.k}`))}</text>`;
+  return `<svg class="radar" viewBox="0 0 320 260" role="img" aria-label="${esc(t('pf.skills'))}">${[95, 63, 32].map(ring).join('')}<polygon points="${shape}" fill="#5ab0ff55" stroke="#5ab0ff" stroke-width="2"/>${radar.map(label).join('')}</svg>`;
+}
+
+function profileTab(tab, d, me) {
+  const rate = (m, k) => tile('✔', m.games ? `${m.wins}/${m.games}` : '—', k);
+  if (tab === 'all') return `<h3>${esc(t('pf.modes'))}</h3><div class="stt-g">${rate(d.solo, 'pf.solo')}${rate(d.duo, 'pf.duo')}${rate(d.team, 'pf.team')}${rate(d.quick, 'pf.quick')}</div>${me}`;
+  if (tab === 'skills') return `<h3>${esc(t('pf.skills'))}</h3>${radarSVG(d.radar)}
+    <ul class="st-b">${d.radar.map((a) => `<li><span>${esc(t(`pf.ax.${a.k}`))}</span><b>${a.total >= RADAR_MIN ? pct(a.right, a.total) : '—'}</b><small>${a.right}/${a.total}</small></li>`).join('')}</ul>
+    <p class="fine left">${esc(t('pf.radarnote', { n: RADAR_MIN }))}</p>`;
+  if (tab === 'hist') return `<h3>${esc(t('pf.hist'))}</h3>${d.history.length ? `<ul class="st-b">${d.history.map((h) => `<li><span>${esc(t(`pf.k.${h.kind}`))} · ${esc(new Date(h.at).toLocaleDateString(getLang() === 'en' ? 'en-GB' : 'fr-FR'))}</span><b>${esc(t(h.verdict && h.verdict !== 'accepted' ? 'pf.unverified' : h.draw ? 'pf.draw' : h.won ? 'pf.won' : 'pf.lost'))}</b><small>${h.points ?? ''}</small></li>`).join('')}</ul>` : `<p class="fine">${esc(t('pf.nohist'))}</p>`}`;
+  return `<h3>${esc(t('pf.fair'))}</h3><div class="pf-score">${d.fair.score}<small>/100</small></div>
+    <ul class="st-b"><li><span>${esc(t('pf.abandons'))}</span><b>${d.fair.abandons}</b><small>−5</small></li><li><span>${esc(t('pf.rejected'))}</span><b>${d.fair.rejected}</b><small>−10</small></li></ul>
+    <p class="fine left">${esc(t('pf.fairnote'))}</p>`;
+}
+
+async function mountProfile(body, main) {
+  let d = null;
+  try { d = await RK.profile(); } catch { return; }   // ancien serveur : la vue d'ensemble reste affichée
+  if (!body.isConnected || !main.isConnected) return;
+  const me = main.innerHTML, split = document.createElement('div');
+  split.className = 'split';
+  split.innerHTML = `<nav class="split-nav">${TABS.map(([k, i]) => `<button data-t="${k}"><span>${i}</span><b>${esc(t(`pf.tab.${k}`))}</b></button>`).join('')}</nav><div class="split-main"></div>`;
+  body.replaceChildren(split);
+  const box = split.querySelector('.split-main');
+  const show_ = (tab) => {
+    split.querySelectorAll('[data-t]').forEach((b) => b.classList.toggle('sel', b.dataset.t === tab));
+    if (tab === 'all') { box.replaceChildren(main); box.insertAdjacentHTML('afterbegin', profileTab('all', d, '')); } else box.innerHTML = profileTab(tab, d, me);
+  };
+  split.querySelector('nav').onclick = (e) => { const b = e.target.closest('[data-t]'); if (b) show_(b.dataset.t); };
+  show_('all');
 }
 
 export async function openGuild(id = null) {

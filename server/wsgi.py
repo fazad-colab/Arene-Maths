@@ -1,11 +1,12 @@
 # Serveur de vérification du Robot Chérif — version Python (WSGI), pour PythonAnywhere gratuit.
 # Python gère HTTP, base SQLite, jetons et limites ; le REJEU des parties est fait par le moteur du jeu (Node, verify-cli.mjs).
 # Aucune dépendance externe (bibliothèque standard uniquement).
-import base64, hashlib, hmac as _hmac, json, os, re, secrets, smtplib, sqlite3, ssl, subprocess, time, glob, unicodedata
+import base64
+import calendar, hashlib, hmac as _hmac, json, os, re, secrets, smtplib, sqlite3, ssl, subprocess, time, glob, unicodedata
 from email.message import EmailMessage
 from urllib.parse import parse_qs
 
-VERSION = '2.4.1'
+VERSION = '2.8.0'
 CONSENT_VERSION = '2026-12'   # version des conditions acceptées à l'inscription
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -117,6 +118,13 @@ def _init(c):
       CREATE UNIQUE INDEX IF NOT EXISTS quick_once ON quick(player, seed);
       CREATE INDEX IF NOT EXISTS quick_age ON quick(issued);
       CREATE TABLE IF NOT EXISTS quick_stats (player TEXT PRIMARY KEY, played INTEGER DEFAULT 0, good INTEGER DEFAULT 0, streak INTEGER DEFAULT 0, best INTEGER DEFAULT 0, xp INTEGER DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS quick_extra (player TEXT PRIMARY KEY, sure INTEGER DEFAULT 0, cats TEXT DEFAULT '[]');
+      CREATE TABLE IF NOT EXISTS quick_claims (player TEXT NOT NULL, key TEXT NOT NULL, at INTEGER, PRIMARY KEY (player, key));
+      CREATE TABLE IF NOT EXISTS tally (player TEXT NOT NULL, month TEXT NOT NULL, cat TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (player, month, cat));
+      CREATE TABLE IF NOT EXISTS buys (player TEXT NOT NULL, item TEXT NOT NULL, price INTEGER NOT NULL, at INTEGER, PRIMARY KEY (player, item));
+      CREATE TABLE IF NOT EXISTS blocks (a TEXT NOT NULL, b TEXT NOT NULL, PRIMARY KEY (a, b));
+      CREATE TABLE IF NOT EXISTS says (id INTEGER PRIMARY KEY AUTOINCREMENT, frm TEXT NOT NULL, "to" TEXT, room INTEGER, k INTEGER NOT NULL, at INTEGER);
+      CREATE INDEX IF NOT EXISTS says_to ON says("to", room);
       CREATE TABLE IF NOT EXISTS counters (day TEXT NOT NULL, name TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, name));
       CREATE TABLE IF NOT EXISTS queue (player TEXT PRIMARY KEY, kind TEXT NOT NULL, size INTEGER, level INTEGER, ci INTEGER, since INTEGER);
       CREATE TABLE IF NOT EXISTS duel_stats (player TEXT NOT NULL, size INTEGER NOT NULL, rating REAL DEFAULT 1000, games INTEGER DEFAULT 0, wins INTEGER DEFAULT 0, losses INTEGER DEFAULT 0, PRIMARY KEY (player, size));
@@ -134,9 +142,26 @@ def _init(c):
     for r in c.execute("SELECT id FROM players WHERE uid IS NULL").fetchall():
         c.execute('UPDATE players SET uid = ? WHERE id = ?', (_new_uid(c), r[0]))
     c.execute('CREATE UNIQUE INDEX IF NOT EXISTS players_uid ON players(uid) WHERE uid IS NOT NULL')
+    # v2.8 : la maîtrise est conservée à part (les duels eux-mêmes sont effacés après 30 jours) ; reprise unique des duels encore présents
+    if c.execute("INSERT OR IGNORE INTO counters (day, name, n) VALUES ('-', 'tally_backfill', 1)").rowcount == 1:
+        for r in c.execute('SELECT id, player, seed, issued, result FROM quick WHERE done = 1 AND correct = 1').fetchall():
+            add_tally(c, r, json.loads(r['result']).get('cat'))
     # anciennes identités anonymes (v1.5 à v1.6) : leur clé devient une session
     c.execute("INSERT OR IGNORE INTO sessions (sid, player, keyhash, created, last) SELECT 'legacy-' || id, id, keyhash, created, created FROM players WHERE keyhash != ''")
     c.commit()
+
+
+def month_of(ms):
+    return time.strftime('%Y-%m', time.gmtime((ms + DAY_SHIFT) / 1000))
+
+
+def add_tally(c, row, cat):
+    """Compte une réussite. Les défis reçus (même graine déjà jouée par un autre) ne comptent pas : la réponse a pu être soufflée."""
+    if not cat or c.execute('SELECT 1 FROM quick WHERE seed = ? AND player <> ? AND issued <= ?', (row['seed'], row['player'], row['issued'])).fetchone():
+        return
+    m = month_of(row['issued'])
+    c.execute('INSERT OR IGNORE INTO tally (player, month, cat) VALUES (?,?,?)', (row['player'], m, cat))
+    c.execute('UPDATE tally SET n = n + 1 WHERE player = ? AND month = ? AND cat = ?', (row['player'], m, cat))
 
 
 def db():
@@ -473,7 +498,9 @@ def erase_player(c, pid):
         c.execute('DELETE FROM %s WHERE player = ?' % t, (pid,))
     c.execute('DELETE FROM friends WHERE a = ? OR b = ?', (pid, pid))
     c.execute('DELETE FROM invites WHERE frm = ? OR "to" = ?', (pid, pid))
-    for t in ('games', 'issued', 'quick', 'quick_stats'):
+    c.execute('DELETE FROM blocks WHERE a = ? OR b = ?', (pid, pid))
+    c.execute('DELETE FROM says WHERE frm = ? OR "to" = ?', (pid, pid))
+    for t in ('games', 'issued', 'quick', 'quick_stats', 'quick_extra', 'quick_claims', 'tally', 'buys'):
         c.execute('DELETE FROM %s WHERE player = ?' % t, (pid,))
     c.execute('DELETE FROM sessions WHERE player = ?', (pid,))
     c.execute('DELETE FROM players WHERE id = ?', (pid,))
@@ -784,6 +811,52 @@ def r_player(x):
     return 200, out
 
 
+# ---------- Profil personnel (v2.6) : statistiques, compétences, historique, fair-play — visibles par soi seul ----------
+AXES = {'algebre': ('algebre', 'reciproque', 'ordre'), 'analyse': ('domaine', 'derivation', 'integration', 'limites'),
+        'ensembles': ('ensembles',), 'suites': ('suites', 'series')}
+DAY_MS = 86_400_000
+FAIR_MS = 90 * DAY_MS        # un incident cesse de compter après 90 jours
+FAIR_ABANDON, FAIR_REJECT = 5, 10
+
+
+def r_profile(x):
+    c, pid = x.c, x.player['id']
+    history = []
+    solo = {'games': 0, 'wins': 0}
+    for r in c.execute('SELECT mode, verdict, points, result, created FROM games WHERE player = ? ORDER BY created DESC', (pid,)).fetchall():
+        res = json.loads(r['result'] or '{}')
+        won = (r['mode'] == 'battle' and res.get('over') == 'win') or (r['mode'] == 'clash' and res.get('winner') == 0)
+        if r['verdict'] == 'accepted':
+            solo['games'] += 1
+            solo['wins'] += int(won)
+        if len(history) < 15:
+            history.append({'at': r['created'], 'kind': r['mode'], 'won': won, 'points': r['points'], 'verdict': r['verdict']})
+    team = {}
+    for sz, key in ((2, 'duo'), (4, 'team')):
+        d = c.execute('SELECT games, wins FROM duel_stats WHERE player = ? AND size = ?', (pid, sz)).fetchone()
+        team[key] = {'games': d['games'], 'wins': d['wins']} if d else {'games': 0, 'wins': 0}
+    for r in c.execute("SELECT r.size, r.winner, r.ended, m.slot FROM room_members m JOIN rooms r ON r.id = m.room WHERE m.player = ? AND r.kind = 'duel' AND r.state = 'done' ORDER BY r.ended DESC LIMIT 15", (pid,)).fetchall():
+        history.append({'at': r['ended'], 'kind': 'duo' if r['size'] == 2 else 'team', 'won': r['winner'] == r['slot'] % 2, 'draw': r['winner'] == -1})
+    cats, quick = {}, {'games': 0, 'wins': 0}
+    for r in c.execute('SELECT result, issued FROM quick WHERE player = ? AND done = 1 ORDER BY issued DESC', (pid,)).fetchall():
+        res = json.loads(r['result'])
+        quick['games'] += 1
+        quick['wins'] += int(res['correct'])
+        if res.get('cat'):
+            n = cats.setdefault(res['cat'], [0, 0])
+            n[0] += int(res['correct'])
+            n[1] += 1
+        if quick['games'] <= 15:
+            history.append({'at': r['issued'], 'kind': 'quick', 'won': res['correct'], 'points': res.get('total', 0), 'cat': res.get('cat')})
+    radar = [{'k': k, 'right': sum(cats.get(m, (0, 0))[0] for m in members), 'total': sum(cats.get(m, (0, 0))[1] for m in members)} for k, members in AXES.items()]
+    since = NOW() - FAIR_MS
+    abandons = c.execute('SELECT COUNT(*) FROM room_members m JOIN rooms r ON r.id = m.room WHERE m.player = ? AND m."left" = 1 AND COALESCE(r.ended, r.started, r.created) >= ?', (pid, since)).fetchone()[0]
+    rejected = c.execute("SELECT COUNT(*) FROM games WHERE player = ? AND verdict = 'rejected' AND created >= ?", (pid, since)).fetchone()[0]
+    fair = {'score': max(0, 100 - FAIR_ABANDON * abandons - FAIR_REJECT * rejected), 'abandons': abandons, 'rejected': rejected}
+    history.sort(key=lambda h: h['at'] or 0, reverse=True)
+    return 200, {'mastery': mastery(c, pid), 'owned': sorted(owned(c, pid)), 'solo': solo, 'duo': team['duo'], 'team': team['team'], 'quick': quick, 'radar': radar, 'fair': fair, 'history': history[:15]}
+
+
 def _guild_row(c, gid, allp, week):
     g = c.execute('SELECT * FROM guilds WHERE id = ?', (gid,)).fetchone()
     mem = c.execute('SELECT m.player, m.role, m.joined, p.name, p.look, p.uid FROM guild_members m JOIN players p ON p.id = m.player WHERE m.guild = ? ORDER BY m.role = \'owner\' DESC, m.joined', (gid,)).fetchall()
@@ -936,10 +1009,28 @@ def look_json(raw):
         return None
 
 
+# objets à mériter : mêmes identifiants et seuils que src/wardrobe.js (un test le vérifie)
+LOCKED = {'alkhw': ('algebre', 3), 'galois': ('algebre', 10), 'noether': ('algebre', 30), 'cauchy': ('analyse', 3), 'riemann': ('analyse', 10), 'euler': ('analyse', 30),
+          'venn': ('ensembles', 3), 'cantor': ('ensembles', 10), 'hilbert': ('ensembles', 30), 'fibo': ('suites', 3), 'zenon': ('suites', 10), 'gauss': ('suites', 30)}
+
+
+def mastery(c, pid):
+    """Réussites du Duel éclair par compétence, recomptées par le serveur."""
+    have = {k: 0 for k in AXES}
+    for r in c.execute('SELECT cat, SUM(n) AS n FROM tally WHERE player = ? GROUP BY cat', (pid,)).fetchall():
+        for k, members in AXES.items():
+            if r['cat'] in members:
+                have[k] += r['n']
+    return have
+
+
 def r_look(x):
     lk = clean_look(x.body)
     if lk is None:
         return 400, {'error': 'Apparence invalide.'}
+    have = mastery(x.c, x.player['id'])
+    mine = owned(x.c, x.player['id'])
+    lk['outfit'] = {k: v for k, v in lk['outfit'].items() if (v not in LOCKED or have[LOCKED[v][0]] >= LOCKED[v][1]) and (v not in PRICES or v in mine)}
     x.c.execute('UPDATE players SET look = ? WHERE id = ?', (json.dumps(lk, separators=(',', ':')), x.player['id']))
     x.c.commit()
     return 200, {'ok': True, 'look': lk}
@@ -1079,6 +1170,8 @@ def process_timeouts(c, room):
             continue
         tos = (m['tos'] if m else MAX_TIMEOUTS) + 1
         if not m or tos >= MAX_TIMEOUTS:
+            if m:
+                c.execute('UPDATE room_members SET "left" = 1 WHERE room = ? AND slot = ?', (room['id'], slot))
             finish_duel(c, room, 1 - (slot % 2), 'forfeit')
             return get_room(c, room['id'])
         c.execute('UPDATE room_members SET tos = ? WHERE room = ? AND slot = ?', (tos, room['id'], slot))
@@ -1153,6 +1246,9 @@ def room_view(c, room, me_id, since=0):
     out['training'] = any(s['bot'] for s in seats)
     me = next((s for s in seats if s['player'] == me_id), None)
     out['mySlot'] = me['slot'] if me else None
+    slots = {s['player']: s['slot'] for s in seats}
+    out['says'] = [{'id': r['id'], 'slot': slots[r['frm']], 'k': r['k']} for r in c.execute('SELECT id, frm, k FROM says WHERE room = ? AND at > ? ORDER BY id', (room['id'], t - ROOM_SAY_MS)).fetchall()
+                   if r['frm'] in slots and not blocked(c, me_id, r['frm'])]
     if room['kind'] == 'duel':
         log = json.loads(room['log'])
         since = max(0, min(int(since), len(log)))
@@ -1225,6 +1321,7 @@ def leave_room(c, room, pid):
         if room['kind'] == 'duel':
             m = c.execute('SELECT slot FROM room_members WHERE room = ? AND player = ?', (rid, pid)).fetchone()
             if m:
+                c.execute('UPDATE room_members SET "left" = 1 WHERE room = ? AND player = ?', (rid, pid))
                 finish_duel(c, room, 1 - (m['slot'] % 2), 'forfeit')
         else:
             c.execute('UPDATE room_members SET "left" = 1 WHERE room = ? AND player = ? AND verdict IS NULL', (rid, pid))
@@ -1487,8 +1584,15 @@ def r_social(x):
                 continue
             it['room'] = {'kind': rm['kind'], 'size': rm['size'], 'level': rm['level'], 'ci': rm['ci']}
         inbox.append(it)
+    says = []
+    for r in c.execute('SELECT s.id, s.k, p.name, p.uid, p.look FROM says s JOIN players p ON p.id = s.frm WHERE s."to" = ? AND s.room IS NULL AND s.at > ? ORDER BY s.id LIMIT 10', (pid, NOW() - SAY_TTL)).fetchall():
+        says.append({'k': r['k'], 'from': {'name': r['name'], 'uid': r['uid'], 'look': look_json(r['look'])}})
+    if says:   # livré une seule fois
+        c.execute('DELETE FROM says WHERE "to" = ? AND room IS NULL', (pid,))
+        c.commit()
+    blocks = [{'name': r['name'], 'uid': r['uid']} for r in c.execute('SELECT p.name, p.uid FROM blocks b JOIN players p ON p.id = b.b WHERE b.a = ? ORDER BY p.name', (pid,)).fetchall()]
     g = guild_of(c, pid)
-    return 200, {'uid': x.player['uid'], 'guest': bool(x.player['guest']), 'where': where_is(c, x.player), 'guild': g['tag'] if g else None, 'friends': friends, 'inbox': inbox, 'online': sum(1 for f in friends if f['where'] != 'off')}
+    return 200, {'says': says, 'blocked': blocks, 'uid': x.player['uid'], 'guest': bool(x.player['guest']), 'where': where_is(c, x.player), 'guild': g['tag'] if g else None, 'friends': friends, 'inbox': inbox, 'online': sum(1 for f in friends if f['where'] != 'off')}
 
 
 def r_find(x):
@@ -1507,7 +1611,7 @@ def r_find(x):
         if len(k) < 3:
             return 400, {'error': 'Tape au moins 3 lettres du pseudo, ou un identifiant (#1234567).'}
         rows = x.c.execute("SELECT * FROM players WHERE pseudo_key LIKE ? ESCAPE '\\' ORDER BY (pseudo_key = ?) DESC, pseudo_key LIMIT 8", (k + '%', k)).fetchall()
-    out = [card(x.c, r, relation(x.c, pid, r['id'])) for r in rows if r['id'] != pid]
+    out = [card(x.c, r, relation(x.c, pid, r['id'])) for r in rows if r['id'] != pid and not blocked(x.c, r['id'], pid) and not blocked(x.c, pid, r['id'])]
     return 200, {'rows': out}
 
 
@@ -1534,6 +1638,10 @@ def r_invite(x):
         return 404, {'error': 'Joueur introuvable.'}
     tid = to['id']
     c = x.c
+    if blocked(c, tid, pid):      # bloqué : réponse ordinaire, rien n'est livré
+        return 200, {'ok': True}
+    if blocked(c, pid, tid):
+        return 409, {'error': 'Débloque d’abord ce joueur.'}
     pend = c.execute("SELECT COUNT(*) FROM invites WHERE \"to\" = ? AND state = 'pending' AND expires > ?", (tid, NOW())).fetchone()[0]
     ref = None
     if kind == 'friend':
@@ -1616,6 +1724,58 @@ def r_invite_answer(x):
         c.commit()
         return 200, {'ok': True, 'room': obj}
     c.execute("UPDATE invites SET state = 'accepted' WHERE id = ?", (iid,))
+    c.commit()
+    return 200, {'ok': True}
+
+
+PHRASES = 16            # nombre de phrases de src/phrases.js
+SAY_TTL = 10 * 60_000
+ROOM_SAY_MS = 8_000
+
+
+def blocked(c, a, b):
+    """a a-t-il bloqué b ?"""
+    return bool(c.execute('SELECT 1 FROM blocks WHERE a = ? AND b = ?', (a, b)).fetchone())
+
+
+def r_block(x):
+    c, pid = x.c, x.player['id']
+    to = _target(c, x.body)
+    if not to or to['id'] == pid:
+        return 404, {'error': 'Joueur introuvable.'}
+    if x.body.get('on', True):
+        if c.execute('SELECT COUNT(*) FROM blocks WHERE a = ?', (pid,)).fetchone()[0] >= 200:
+            return 429, {'error': 'Liste de blocage pleine.'}
+        c.execute('INSERT OR IGNORE INTO blocks (a, b) VALUES (?,?)', (pid, to['id']))
+        c.execute('DELETE FROM friends WHERE a = ? AND b = ?', pair(pid, to['id']))
+        c.execute('DELETE FROM invites WHERE (frm = ? AND "to" = ?) OR (frm = ? AND "to" = ?)', (pid, to['id'], to['id'], pid))
+        c.execute('DELETE FROM says WHERE frm = ? AND "to" = ?', (to['id'], pid))
+    else:
+        c.execute('DELETE FROM blocks WHERE a = ? AND b = ?', (pid, to['id']))
+    c.commit()
+    return 200, {'ok': True}
+
+
+def r_say(x):
+    """Phrase rapide à un ami, ou dans la salle où l'on se trouve : seulement un numéro de la liste."""
+    c, pid = x.c, x.player['id']
+    k = x.body.get('k')
+    if not isinstance(k, int) or isinstance(k, bool) or not 0 <= k < PHRASES:
+        return 400, {'error': 'Phrase inconnue.'}
+    if limited('say:' + pid, 12, 30_000):
+        return 429, {'error': 'Doucement : attends un instant.'}
+    c.execute('DELETE FROM says WHERE at < ?', (NOW() - SAY_TTL,))
+    if x.body.get('uid'):
+        to = _target(c, x.body)
+        if not to or not (are_friends(c, pid, to['id']) or blocked(c, to['id'], pid)):
+            return 403, {'error': 'Tu ne peux écrire qu’à tes amis.'}
+        if not blocked(c, to['id'], pid):
+            c.execute('INSERT INTO says (frm, "to", k, at) VALUES (?,?,?,?)', (pid, to['id'], k, NOW()))
+    else:
+        room = active_room(c, pid)
+        if not room:
+            return 409, {'error': 'Tu n’es dans aucune salle.'}
+        c.execute('INSERT INTO says (frm, room, k, at) VALUES (?,?,?,?)', (pid, room['id'], k, NOW()))
     c.commit()
     return 200, {'ok': True}
 
@@ -1808,13 +1968,22 @@ def quick_finish(c, row, res, score):
     correct = res['correct']
     st = quick_stats(c, row['player'])
     streak = st['streak'] + 1 if correct else 0
-    res['gain'] = 10 + 2 * min(5, streak - 1) if correct else 1
+    bet = res.get('bet')
+    stake = (3 if correct else -2) if bet == 'risk' else (1 if correct and bet == 'safe' else 0)   # pari : voir BETS
+    res['gain'] = (10 + 2 * min(5, streak - 1) if correct else 1) + stake
     cur = c.execute('UPDATE quick SET done = 1, choice = ?, correct = ?, ms = ?, score = ?, result = ? WHERE id = ? AND done = 0',
                     (res['choice'], int(correct), res['ms'], score, json.dumps(res), row['id']))
     if cur.rowcount != 1:
         return False
     c.execute('INSERT OR IGNORE INTO quick_stats (player) VALUES (?)', (row['player'],))
-    c.execute('UPDATE quick_stats SET played = played + 1, good = good + ?, streak = ?, best = MAX(best, ?), xp = xp + ? WHERE player = ?', (int(correct), streak, streak, res['gain'], row['player']))
+    c.execute('UPDATE quick_stats SET played = played + 1, good = good + ?, streak = ?, best = MAX(best, ?), xp = MAX(0, xp + ?) WHERE player = ?', (int(correct), streak, streak, res['gain'], row['player']))
+    if correct:
+        add_tally(c, row, res.get('cat'))
+        c.execute('INSERT OR IGNORE INTO quick_extra (player) VALUES (?)', (row['player'],))
+        cats = set(json.loads(c.execute('SELECT cats FROM quick_extra WHERE player = ?', (row['player'],)).fetchone()['cats']))
+        if res.get('cat'):
+            cats.add(res['cat'])
+        c.execute('UPDATE quick_extra SET sure = sure + ?, cats = ? WHERE player = ?', (int(bet == 'risk'), json.dumps(sorted(cats)), row['player']))
     return True
 
 
@@ -1873,6 +2042,9 @@ def r_quick_answer(x):
     choice, claimed = x.body.get('choice'), x.body.get('ms')
     if not isinstance(choice, int) or not -1 <= choice <= 3 or not isinstance(claimed, (int, float)):
         return 400, {'error': 'Réponse invalide.'}
+    bet = x.body.get('bet', 'safe')
+    if bet not in BETS:
+        return 400, {'error': 'Pari invalide.'}
     elapsed = max(1, NOW() - row['issued'])
     ms = int(min(elapsed, max(1, elapsed - QUICK_GRACE, min(claimed, QUICK_MS * 2))))
     if ms > QUICK_MS or elapsed > QUICK_MS + QUICK_GRACE:
@@ -1881,7 +2053,7 @@ def r_quick_answer(x):
     if not v.get('ok'):
         return 503, {'error': v.get('error') or 'Vérificateur indisponible.'}
     correct = bool(v['correct'])
-    res = {'choice': choice, 'ms': ms, 'correct': correct, 'victory': v['victory'], 'speed': v['speed'], 'total': v['total']}
+    res = {'choice': choice, 'ms': ms, 'correct': correct, 'victory': v['victory'], 'speed': v['speed'], 'total': v['total'], 'img': v.get('img'), 'cat': v.get('cat'), 'bet': bet}
     if not quick_finish(c, row, res, v['total']):
         c.rollback()
         return 409, {'error': 'Réponse déjà enregistrée.'}
@@ -1898,6 +2070,141 @@ def r_quick_share(x):
     return 200, {'ok': True}
 
 
+# ---------- Missions du jour et succès (v2.5) : tout est recompté par le serveur à partir des duels notés ----------
+BETS = ('safe', 'risk')      # espérance : prudent = p, risqué = 5p − 2 ; le risque ne paie que si p > 1/2
+DAY_SHIFT = 3 * 3_600_000    # le jour change à minuit, heure des Comores (UTC+3)
+EASY = (('play3', 3, 15), ('right2', 2, 15))
+NOTIONS = (('domaine', 1, 20), ('reciproque', 1, 20), ('series', 1, 25))
+SKILLS = (('row2', 2, 20), ('risk1', 1, 20), ('fast1', 1, 20), ('share1', 1, 15))
+BADGES = (('duels', (5, 25, 100)), ('right', (5, 25, 100)), ('streak', (3, 7, 15)), ('notions', (3, 6, 10)), ('risk', (3, 10, 30)))
+BADGE_XP = (20, 60, 200)
+
+
+def daily_picks(day):
+    """Les mêmes 3 missions pour tout le monde un jour donné : une simple, une sur une notion, une d'adresse."""
+    h = hashlib.sha256(b'missions:%d' % day).digest()
+    return [EASY[h[0] % len(EASY)], NOTIONS[h[1] % len(NOTIONS)], SKILLS[h[2] % len(SKILLS)]]
+
+
+def missions_of(c, pid):
+    day = (NOW() + DAY_SHIFT) // DAY_MS
+    rows = c.execute('SELECT result, shared FROM quick WHERE player = ? AND done = 1 AND issued >= ? ORDER BY issued', (pid, day * DAY_MS - DAY_SHIFT)).fetchall()
+    res = [json.loads(r['result']) for r in rows]
+    run = best = 0
+    for r in res:
+        run = run + 1 if r['correct'] else 0
+        best = max(best, run)
+    good = [r for r in res if r['correct']]
+    have = {'play3': len(res), 'right2': len(good), 'row2': best, 'risk1': sum(r.get('bet') == 'risk' for r in good),
+            'fast1': sum(r['ms'] <= 10_000 for r in good), 'share1': sum(r['shared'] for r in rows)}
+    for cat, _, _ in NOTIONS:
+        have[cat] = sum(r.get('cat') == cat for r in good)
+    claimed = {r['key'] for r in c.execute('SELECT key FROM quick_claims WHERE player = ?', (pid,)).fetchall()}
+    item = lambda key, name, goal, n, xp: {'key': key, 'id': name, 'goal': goal, 'n': min(n, goal), 'xp': xp, 'claimed': key in claimed}
+    missions = [item('d%d:%s' % (day, name), name, goal, have[name], xp) for name, goal, xp in daily_picks(day)]
+    st = quick_stats(c, pid)
+    ex = c.execute('SELECT sure, cats FROM quick_extra WHERE player = ?', (pid,)).fetchone()
+    total = {'duels': st['played'], 'right': st['right'], 'streak': st['best'], 'notions': len(json.loads(ex['cats'])) if ex else 0, 'risk': ex['sure'] if ex else 0}
+    badges = [item('a:%s:%d' % (name, goal), name, goal, total[name], BADGE_XP[i]) for name, goals in BADGES for i, goal in enumerate(goals)]
+    return {'missions': missions, 'badges': badges, 'reset_ms': (day + 1) * DAY_MS - DAY_SHIFT - NOW()}
+
+
+def r_missions(x):
+    return 200, missions_of(x.c, x.player['id'])
+
+
+def r_claim(x):
+    pid, c, key = x.player['id'], x.c, str(x.body.get('key'))
+    all_ = missions_of(c, pid)
+    it = next((i for i in all_['missions'] + all_['badges'] if i['key'] == key), None)
+    if not it:
+        return 404, {'error': 'Cette mission n’est plus disponible.'}
+    if it['n'] < it['goal']:
+        return 409, {'error': 'Objectif pas encore atteint.'}
+    if c.execute('INSERT OR IGNORE INTO quick_claims (player, key, at) VALUES (?,?,?)', (pid, key, NOW())).rowcount != 1:
+        c.rollback()
+        return 409, {'error': 'Récompense déjà réclamée.'}
+    c.execute('INSERT OR IGNORE INTO quick_stats (player) VALUES (?)', (pid,))
+    c.execute('UPDATE quick_stats SET xp = xp + ? WHERE player = ?', (it['xp'], pid))
+    c.commit()
+    return 200, dict(missions_of(c, pid), gain=it['xp'])
+
+
+# ---------- Saisons et boutique (v2.8) : jetons gagnés en jouant, jamais achetés ; solde recalculé à chaque fois par le serveur ----------
+THEMES = ('suites', 'ensembles', 'analyse', 'algebre')     # un thème par mois, à tour de rôle (janvier 2027 : suites)
+TIERS = ((3, 30), (10, 60), (20, 120))                      # (réussites dans le thème ce mois, jetons)
+MISSION_TOKENS, BADGE_TOKENS = 10, 25
+# mêmes identifiants et prix que src/wardrobe.js et src/pet.js (un test le vérifie)
+PRICES = {'tee_pi': 40, 'set_glasses': 60, 'cap_sigma': 80, 'boot_delta': 100, 'gold_pants': 120, 'frac_cape': 200,
+          'pet_cube': 60, 'pet_spiral': 90, 'pet_moebius': 120, 'pet_torus': 150}
+
+
+def owned(c, pid):
+    return {r['item'] for r in c.execute('SELECT item FROM buys WHERE player = ?', (pid,)).fetchall()}
+
+
+def season_now():
+    m = month_of(NOW())
+    y, mo = int(m[:4]), int(m[5:])
+    end = (calendar.timegm((y + (mo == 12), mo % 12 + 1, 1, 0, 0, 0)) * 1000) - DAY_SHIFT
+    return m, THEMES[(y * 12 + mo - 1) % len(THEMES)], end - NOW()
+
+
+def balance(c, pid):
+    got = 0
+    for r in c.execute('SELECT key FROM quick_claims WHERE player = ?', (pid,)).fetchall():
+        k = r['key']
+        if k.startswith('s:'):
+            got += TIERS[int(k.rsplit(':', 1)[1])][1]
+        else:
+            got += BADGE_TOKENS if k.startswith('a:') else MISSION_TOKENS
+    spent = c.execute('SELECT COALESCE(SUM(price), 0) FROM buys WHERE player = ?', (pid,)).fetchone()[0]
+    return got - spent
+
+
+def season_view(c, pid):
+    month, theme, left = season_now()
+    n = sum(r['n'] for r in c.execute('SELECT cat, n FROM tally WHERE player = ? AND month = ?', (pid, month)).fetchall() if r['cat'] in AXES[theme])
+    claimed = {r['key'] for r in c.execute("SELECT key FROM quick_claims WHERE player = ? AND key LIKE 's:%'", (pid,)).fetchall()}
+    tiers = [{'need': need, 'tokens': tok, 'claimed': 's:%s:%d' % (month, i) in claimed} for i, (need, tok) in enumerate(TIERS)]
+    return {'month': month, 'theme': theme, 'left_ms': left, 'n': n, 'tiers': tiers, 'balance': balance(c, pid), 'owned': sorted(owned(c, pid))}
+
+
+def r_season(x):
+    return 200, season_view(x.c, x.player['id'])
+
+
+def r_season_claim(x):
+    pid, c, i = x.player['id'], x.c, x.body.get('tier')
+    v = season_view(c, pid)
+    if not isinstance(i, int) or isinstance(i, bool) or not 0 <= i < len(TIERS) or x.body.get('month') != v['month']:
+        return 404, {'error': 'Ce palier n’est plus disponible.'}
+    if v['n'] < TIERS[i][0]:
+        return 409, {'error': 'Objectif pas encore atteint.'}
+    if c.execute('INSERT OR IGNORE INTO quick_claims (player, key, at) VALUES (?,?,?)', (pid, 's:%s:%d' % (v['month'], i), NOW())).rowcount != 1:
+        c.rollback()
+        return 409, {'error': 'Récompense déjà réclamée.'}
+    c.commit()
+    return 200, season_view(c, pid)
+
+
+def r_buy(x):
+    pid, c, item = x.player['id'], x.c, str(x.body.get('item'))
+    if item not in PRICES:
+        return 404, {'error': 'Objet inconnu.'}
+    c.commit()
+    c.execute('BEGIN IMMEDIATE')      # deux achats simultanés ne peuvent pas dépenser deux fois les mêmes jetons
+    if item in owned(c, pid):
+        c.rollback()
+        return 409, {'error': 'Tu possèdes déjà cet objet.'}
+    if balance(c, pid) < PRICES[item]:
+        c.rollback()
+        return 409, {'error': 'Pas assez de jetons.'}
+    c.execute('INSERT INTO buys (player, item, price, at) VALUES (?,?,?,?)', (pid, item, PRICES[item], NOW()))
+    c.commit()
+    return 200, season_view(c, pid)
+
+
 def r_admin_stats(x):
     if not _admin(x):
         return 403, {'error': 'Accès réservé.'}
@@ -1906,6 +2213,8 @@ def r_admin_stats(x):
 
 
 ROUTES = {
+    'GET /api/season': r_season, 'POST /api/season/claim': r_season_claim, 'POST /api/shop/buy': r_buy,
+    'POST /api/say': r_say, 'POST /api/block': r_block, 'GET /api/profile': r_profile, 'GET /api/quick/missions': r_missions, 'POST /api/quick/claim': r_claim,
     'POST /api/quick/start': r_quick_start, 'POST /api/quick/answer': r_quick_answer, 'POST /api/quick/share': r_quick_share, 'GET /api/admin/stats': r_admin_stats,
     'GET /api/health': r_health, 'POST /api/signup': r_signup, 'POST /api/guest': r_guest, 'POST /api/upgrade': r_upgrade, 'POST /api/login': r_login, 'POST /api/logout': r_logout,
     'POST /api/recover/request': r_recover_request, 'POST /api/recover/confirm': r_recover_confirm, 'POST /api/code': r_code, 'POST /api/email': r_email,
@@ -1922,14 +2231,12 @@ ROUTES = {
 PUBLIC = {'GET /api/health', 'POST /api/signup', 'POST /api/guest', 'POST /api/login', 'POST /api/recover/request', 'POST /api/recover/confirm', 'GET /api/leaderboard', 'GET /api/admin/review', 'POST /api/admin/decide', 'POST /api/admin/reset', 'GET /api/admin/stats'}
 
 # ---------- Liens de défi (Duel éclair, v2.4) : aucune base, aucun Node, aucun stockage ----------
-GAME_URL = os.environ.get('GAME_URL', 'https://fazad-colab.github.io/Arene-Maths-/')
+GAME_URL = os.environ.get('GAME_URL', 'https://fazad-colab.github.io/Arene-Maths/')
 OG_DIR = os.path.join(HERE, 'og')
-# Catégorie de chacune des 16 familles de la banque n°1 (même ordre que src/quick/traps.js : un test le vérifie)
-TRAP_CATS = ('reciproque', 'domaine', 'domaine', 'ordre', 'ensembles', 'series', 'series', 'reciproque',
-             'derivation', 'integration', 'domaine', 'domaine', 'algebre', 'reciproque', 'limites', 'suites')
 CHALLENGE = re.compile(r'^/d/([0-9a-z]{10})$')
 ANDROID_CERT = os.environ.get('ANDROID_CERT_SHA256', '')   # empreinte(s) de la clé de signature de l'APK : active les App Links
 ANDROID_PACKAGE = 'com.omnimath.arene'
+OG_QUESTION = os.environ.get('OG_QUESTION', '1') == '1'   # 0 : l'aperçu ne montre pas la question (l'ami ne peut pas la préparer)
 BOT_UA = re.compile(r'bot|crawl|spider|preview|facebookexternalhit|whatsapp|slack|curl|python', re.I)
 REDIRECT_JS = "location.replace(document.getElementById('go').href)"
 REDIRECT_HASH = base64.b64encode(hashlib.sha256(REDIRECT_JS.encode()).digest()).decode()
@@ -1953,18 +2260,19 @@ def challenge_page(env):
     proto = 'http' if host.startswith(('127.0.0.1', 'localhost')) else 'https'
     base = '%s://%s' % (proto, host)
     if ok:
-        cat = TRAP_CATS[row['seed'] % len(TRAP_CATS)]
         secs = ('%.1f' % (row['ms'] / 1000)).replace('.', ',')
         title = 'Duel éclair : sauras-tu éviter le piège ?'
         desc = 'Un ami te défie : %d points en %s s, vérifié par le serveur. Un piège, 30 secondes.' % (row['score'], secs)
         target = GAME_URL + '?d=' + path[3:]
     else:
-        cat = 'default'
         title = 'Lien de défi non valide ou expiré'
         desc = 'Ce lien est incomplet, inconnu ou a plus de 30 jours. Tu peux quand même jouer un Duel éclair.'
         target = GAME_URL
     esc = lambda v: v.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace('"', '&quot;')
-    img = '%s/og/%s.png' % (base, cat)
+    key = json.loads(row['result']).get('img') if ok else None
+    if not (OG_QUESTION and key and re.fullmatch(r'[0-9a-f]{16}', key) and os.path.isfile(os.path.join(OG_DIR, 'q', key + '.png'))):
+        key = None
+    img = '%s/og/%s.png' % (base, 'q/' + key if key else 'default')
     page = ('<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
             '<title>%(t)s</title><meta name="robots" content="noindex">'
             '<meta property="og:type" content="website"><meta property="og:site_name" content="Arène Mathématique — OmniMath">'
@@ -1994,12 +2302,12 @@ def public_page(env, start):
         code, body = challenge_page(env)
         csp = "default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-%s'" % REDIRECT_HASH
         return static_reply(env, start, code, 'text/html; charset=utf-8', body, [('Content-Security-Policy', csp)])
-    m = re.match(r'^/og/([a-z]+)\.png$', path)
-    if m and (m.group(1) in TRAP_CATS or m.group(1) == 'default'):
+    m = re.match(r'^/og/(default|q/[0-9a-f]{16})\.png$', path)
+    if m:
         f = os.path.join(OG_DIR, m.group(1) + '.png')
         if os.path.isfile(f):
             with open(f, 'rb') as h:
-                return static_reply(env, start, 200, 'image/png', h.read())
+                return static_reply(env, start, 200, 'image/png', h.read(), [('Access-Control-Allow-Origin', '*')])   # la carte de partage la recopie
     return None
 
 
@@ -2013,6 +2321,12 @@ def application(env, start):
         return [body]
 
     method = env.get('REQUEST_METHOD', 'GET')
+    if env.get('HTTP_X_FORWARDED_PROTO') == 'http':   # jamais de http : les pages sont redirigées, le reste est refusé
+        host = re.sub(r'[^A-Za-z0-9.:-]', '', env.get('HTTP_HOST', ''))
+        if method in ('GET', 'HEAD') and env.get('PATH_INFO', '').startswith('/d/'):
+            start('301 X', [('Location', 'https://%s%s' % (host, re.sub(r'[^a-z0-9/]', '', env['PATH_INFO']))), ('Content-Length', '0')])
+            return [b'']
+        return out(403, {'error': 'Connexion HTTPS obligatoire.'})
     if method == 'OPTIONS':
         start('204 No Content', cors + [('Access-Control-Max-Age', '86400')])
         return [b'']

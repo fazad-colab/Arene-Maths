@@ -10,6 +10,9 @@ import { SKILLS, ZSYM, ZLAW } from '../battle/engine.js';
 import { music, tracksOf } from '../music.js';
 import { setPerfMode } from '../arena.js';
 import { openLegal } from './legal.js';
+import { steppers } from '../steppers.js';
+import { PHRASES, phrase } from '../phrases.js';
+import { PRESETS, BLOCKS as HUD_BLOCKS, blockRect, getLayout as layoutOf } from '../hud.js';
 import { hudEditor, getLayout, resetHud, setAllOpacity, HUD_COUNT } from '../hud.js';
 
 // ---------- Réglages : un menu de blocs, chaque bloc sur sa propre page (pas de long défilement) ----------
@@ -19,9 +22,27 @@ const BLOCKS = [
 ];
 const chk = (id, on, k) => `<label class="check"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}> ${esc(t(k))}</label>`;
 
-export function openSettings() {
-  page(t('set.title'), `<div class="set-hub">${BLOCKS.map((b) => `<button data-b="${b.id}"><span>${b.ico}</span><b>${esc(t(b.k))}</b></button>`).join('')}</div>`, 'menu');
-  $('page-body').querySelectorAll('[data-b]').forEach((b) => { b.onclick = () => (b.dataset.b === 'teacher' ? openTeacher() : openBlock(b.dataset.b)); });
+export function openSettings() { openBlock('lang'); }
+const nav = (cur) => `<nav class="split-nav">${BLOCKS.map((b) => `<button data-b="${b.id}" class="${b.id === cur ? 'sel' : ''}" ${b.id === cur ? 'aria-current="page"' : ''}><span>${b.ico}</span><b>${esc(t(b.k))}</b></button>`).join('')}</nav>`;
+const wireNav = (root) => root.querySelectorAll('[data-b]').forEach((b) => { b.onclick = () => (b.dataset.b === 'teacher' ? openTeacher() : openBlock(b.dataset.b)); });
+
+// Aperçu d'une disposition : un petit écran avec ses blocs à leur vraie place
+function hudCard(n, s) {
+  const lay = layoutOf(n, s), on = s.hud === n;
+  const rects = HUD_BLOCKS.map((k) => { const r = blockRect(lay[k] ?? PRESETS[n][k], k); return `<i class="hb-${k}" style="left:${r.l}%;top:${r.t}%;width:${r.r - r.l}%;height:${Math.max(6, r.b - r.t)}%"></i>`; }).join('');
+  return `<div class="hud-card ${on ? 'sel' : ''}"><button data-hud="${n}" aria-pressed="${on}"><b>HUD ${n} · ${esc(t('hud.' + n))}</b><span class="hud-mini">${rects}</span></button>${on ? `<button class="hud-edit" data-edit>✎ ${esc(t('set.custom'))}</button>` : ''}</div>`;
+}
+
+// ---------- Messages rapides : 8 favoris proposés en premier ----------
+function openPhrases() {
+  const fav = new Set(settings().favPhrases ?? []);
+  const body = page(t('set.quickmsg'), `<p class="fine left">${esc(t('set.quickmsg.hint'))}</p><div class="phr">${PHRASES.map((_, k) => `<button class="${fav.has(k) ? 'sel' : ''}" aria-pressed="${fav.has(k)}" data-k="${k}">${esc(phrase(k))}</button>`).join('')}</div>`, 'menu');
+  $('page-back').onclick = () => openBlock('sound');
+  body.querySelectorAll('[data-k]').forEach((b) => { b.onclick = () => {
+    const k = Number(b.dataset.k);
+    if (fav.has(k)) fav.delete(k); else if (fav.size < 8) fav.add(k); else return;
+    saveSettings({ favPhrases: [...fav] }); b.classList.toggle('sel', fav.has(k)); b.setAttribute('aria-pressed', String(fav.has(k))); sfx('click');
+  }; });
 }
 
 function openBlock(id) {
@@ -41,14 +62,14 @@ function openBlock(id) {
       <h3>${esc(t('set.react'))} : <b id="st-react-v">${s.react} s</b></h3>
       <input type="range" id="st-react" min="0" max="10" step="1" value="${s.react}">
       <p class="fine left">${esc(t('set.react.hint'))}</p>`,
-    hud: `<div class="hudsel">${Array.from({ length: HUD_COUNT }, (_, i) => `<button data-hud="${i + 1}" class="${s.hud === i + 1 ? 'sel' : ''}">${i + 1} · ${esc(t('hud.' + (i + 1)))}</button>`).join('')}</div>
+    hud: `<div class="hud-grid">${Array.from({ length: HUD_COUNT }, (_, i) => hudCard(i + 1, s)).join('')}</div>
       <div id="st-hed"></div>
       <label class="field">${esc(t('set.hud.all'))}<input type="range" id="st-hall" min="0" max="100" step="5" value="${Math.round(getLayout(s.hud).hand.o * 100)}"></label>
       <button id="st-hreset" class="ghost">${esc(t('set.hud.reset'))}</button>`,
     data: `<button id="st-tour" class="ghost">🤖 ${esc(t('tour.replay'))}</button><button id="st-legal" class="ghost">${esc(t('set.legal'))}</button><p class="fine left">${esc(t('set.shinote'))}</p><button id="st-reset" class="ghost danger">${esc(t('set.reset'))}</button>`,
   };
-  const body = page(t(blk.k), bodies[id], 'menu');
-  $('page-back').onclick = openSettings;
+  const body = page(t('set.title'), `<div class="split">${nav(id)}<div class="split-main set-rows"><h3 class="sec">${esc(t(blk.k))}</h3>${bodies[id]}${id === 'sound' ? `<button id="st-quick" class="fab">💬 ${esc(t('set.quickmsg'))}</button>` : ''}</div></div>`, 'menu');
+  wireNav(body); steppers(body);
   const on = (i, ev, fn) => { const e = $(i); if (e) e[ev] = fn; };
   on('st-lang', 'onchange', () => { saveSettings({ lang: $('st-lang').value }); setLang($('st-lang').value); document.dispatchEvent(new Event('omnimath:lang')); openBlock(id); });
   on('st-acc', 'onclick', () => import('./auth.js').then((m) => m.openAccount()));
@@ -73,6 +94,8 @@ function openBlock(id) {
     on('st-hreset', 'onclick', () => { resetHud(s.hud); openBlock('hud'); });
   }
   on('st-legal', 'onclick', openLegal);
+  on('st-quick', 'onclick', openPhrases);
+  body.querySelector('[data-edit]')?.addEventListener('click', () => $('st-hed').scrollIntoView({ behavior: 'smooth' }));
   on('st-tour', 'onclick', () => { saveSettings({ onboard: {} }); show('menu'); });
   on('st-tpl', 'onclick', () => { if (!downloadText('omnimath-traduction.json', translationTemplate(), 'application/json')) dialog(`<pre class="code">${esc(translationTemplate())}</pre>`); });
   on('st-reset', 'onclick', () => {
@@ -97,7 +120,7 @@ function decode(code) {
 export function openTeacher() {
   const cur = getTeacher() ?? { on: false, level: 1, seconds: 70, noExpr: false, allowed: null };
   const allowed = cur.allowed ?? Object.keys(CARDS);
-  const body = page(t('teach.title'), `
+  const body = page(t('set.title'), `<div class="split">${nav('teacher')}<div class="split-main"><h3>${esc(t('teach.title'))}</h3>
     <p class="fine left">${esc(t('teach.sub'))}</p>
     <label class="check"><input type="checkbox" id="tc-on" ${cur.on ? 'checked' : ''}> ${esc(t('teach.on'))}</label>
     <label class="field">${esc(t('setup.level'))}<select id="tc-level">${LEVELS.map((l, i) => `<option value="${i}" ${cur.level === i ? 'selected' : ''}>${esc(t('lvl.' + i))}</option>`).join('')}</select></label>
@@ -110,8 +133,8 @@ export function openTeacher() {
     <h3>${esc(t('teach.code'))}</h3>
     <textarea id="tc-code" rows="3" placeholder="OMT1:…"></textarea>
     <div class="row"><button id="tc-export" class="ghost">${esc(t('teach.export'))}</button><button id="tc-import" class="ghost">${esc(t('teach.import'))}</button></div>
-    <div id="tc-msg" class="fine left"></div>`, 'menu', null);
-  $('page-back').onclick = openSettings;
+    <div id="tc-msg" class="fine left"></div></div></div>`, 'menu', null);
+  wireNav(body);
   const read = () => {
     const sel = [...document.querySelectorAll('[data-c]')].filter((x) => x.checked).map((x) => x.dataset.c);
     return { on: $('tc-on').checked, level: Number($('tc-level').value), seconds: Math.max(10, Math.min(300, Number($('tc-sec').value) || 70)), noExpr: $('tc-noexpr').checked, allowed: sel.length === Object.keys(CARDS).length ? null : sel };

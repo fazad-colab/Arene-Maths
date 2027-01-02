@@ -8,8 +8,8 @@ const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) ?? {}; }
 const save = (o) => { try { localStorage.setItem(KEY, JSON.stringify(o)); } catch { /* stockage indisponible */ } };
 
 export const rkState = () => { const s = load(); return { url: RANKED_URL || s.url || '', id: s.id ?? null, key: s.key ?? null, name: s.name ?? null, guest: !!s.guest, fixed: !!RANKED_URL }; };
-// Seules les adresses https:// sont acceptées (http:// uniquement pour des essais sur la machine locale)
-export const isSecureUrl = (u) => /^https:\/\/[^\s/]+/i.test(u) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(u);
+// Seules les adresses https:// sont acceptées : aucune requête http
+export const isSecureUrl = (u) => /^https:\/\/[^\s/]+/i.test(u);
 export const setServer = (url) => { const s = load(); const u = String(url || '').trim().replace(/\/+$/, ''); if (u !== (s.url ?? '')) { save({ url: u }); } else save({ ...s, url: u }); };
 export const CONSENT = '2026-12';   // version des conditions acceptées (doit correspondre au serveur)
 const clearSession = () => { const s = load(); save({ url: s.url, consent: s.consent, welcomed: s.welcomed }); };
@@ -45,7 +45,12 @@ async function call(method, path, { body, auth = true, timeout = 15000 } = {}) {
 }
 
 export const quickStart = (from) => call('POST', '/api/quick/start', { body: from ? { from } : {}, timeout: 9000 });
-export const quickAnswer = (id, choice, ms) => call('POST', '/api/quick/answer', { body: { id, choice, ms } });
+export const quickAnswer = (id, choice, ms, bet) => call('POST', '/api/quick/answer', { body: { id, choice, ms, bet } });
+export const season = () => call('GET', '/api/season', { timeout: 9000 });
+export const seasonClaim = (month, tier) => call('POST', '/api/season/claim', { body: { month, tier } });
+export const buy = (item) => call('POST', '/api/shop/buy', { body: { item } });
+export const missions = () => call('GET', '/api/quick/missions', { timeout: 9000 });
+export const claim = (key) => call('POST', '/api/quick/claim', { body: { key } });
 export const quickShare = (id) => call('POST', '/api/quick/share', { body: { id }, timeout: 6000 });
 export const health = () => call('GET', '/api/health', { auth: false, timeout: 8000 });
 const startSession = (r) => { save({ ...load(), id: r.id, key: r.key, name: r.name, guest: !!r.guest, welcomed: true, consent: CONSENT, lookSent: null }); try { document.dispatchEvent(new Event('omnimath:signed')); } catch { /* hors navigateur */ } return rkState(); };
@@ -71,6 +76,9 @@ export const leaderboard = (mode, bucket) => call('GET', `/api/leaderboard?mode=
 export const certify = (weapon) => call('POST', '/api/certify', { body: { weapon } });
 // Statistiques publiques et guildes (v1.9) : tout passe par le serveur, réservé aux joueurs connectés
 export const player = (pseudo) => call('GET', '/api/player' + (pseudo ? '?pseudo=' + encodeURIComponent(pseudo) : ''));
+export const say = (o) => call('POST', '/api/say', { body: o });
+export const block = (uid, on = true) => call('POST', '/api/block', { body: { uid, on } });
+export const profile = () => call('GET', '/api/profile');
 export const guilds = (q) => call('GET', '/api/guilds' + (q ? '?q=' + encodeURIComponent(q) : ''));
 export const guild = (id) => call('GET', '/api/guild?id=' + encodeURIComponent(id));
 export const guildCreate = (name, tag, motto) => call('POST', '/api/guild/create', { body: { name, tag, motto } });

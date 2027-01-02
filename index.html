@@ -57,6 +57,8 @@
         <button data-g="know"><span>📚</span><small data-i18n="lb.know"></small></button>
         <button data-g="more"><span>🎲</span><small data-i18n="lb.more"></small></button>
         <button id="lb-quick"><span>⚡</span><small data-i18n="qd.short"></small></button>
+        <button id="lb-mis"><span>🎯</span><small data-i18n="ms.short"></small></button>
+        <button id="lb-season"><span>🏅</span><small data-i18n="sn.short"></small></button>
         <button id="lb-forge"><span>🔨</span><small data-i18n="lb.forge"></small></button>
       </div>
       <div id="lb-bot" class="lb-bot">
@@ -66,7 +68,7 @@
         <button id="lb-stats"><span>📊</span><small data-i18n="lb.stats"></small></button>
         <button id="lb-guild"><span>🛡</span><small data-i18n="gd.title"></small></button>
       </div>
-      <div id="lb-bubble" class="lb-bubble"><span>🤖</span><p id="lb-tip"></p></div>
+      <div id="lb-bubble" class="lb-bubble"><span class="lb-bot-ico">🤖</span><p id="lb-tip"></p></div>
       <div id="lb-wheel" class="lb-wheel hidden"></div>
       <div id="lb-sheet" class="lb-sheet hidden"><div class="lb-card"><h3 id="lb-sh-t"></h3><div class="hub" id="lb-sh-b"></div><button id="lb-sh-x" class="ghost" data-i18n="common.close"></button></div></div>
       <div class="lb-store hidden">
@@ -159,8 +161,8 @@
         <div class="ex-card">
           <div class="ex-hd"><h3 data-i18n="game.paused"></h3><button id="btn-resume" class="primary" data-i18n="game.resume"></button></div>
           <div id="ex-impact" class="impact"></div>
+          <p id="ex-empty" class="ex-empty hidden" data-i18n="game.noexplain"></p>
           <div id="log"></div>
-          <button id="btn-resume2" class="primary" data-i18n="game.resume"></button>
         </div>
       </div>
     </section>
@@ -180,6 +182,7 @@
     <!-- ===== PAGE GÉNÉRIQUE (campagne, puzzles, contre-exemple, replay, réglages…) ===== -->
     <section id="salon" class="screen hidden"></section>
     <section id="duel" class="screen hidden"></section>
+    <section id="missions" class="screen hidden"></section>
     <section id="page" class="screen hidden">
       <div class="topbar"><button id="page-back" class="ghost small">←</button><h2 id="page-title"></h2></div>
       <div id="page-body"></div>

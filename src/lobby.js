@@ -5,6 +5,9 @@ import { $, esc } from './util.js';
 import { getProfile, settings, saveSettings } from './store.js';
 import { drawRig, poseOf, DANCES } from './rig.js';
 import { EMOTES } from './wardrobe.js';
+import { petOf, drawPet, PET_TIPS } from './pet.js';
+import { store as kv } from './store.js';
+import { openSeason } from './screens/season.js';
 import { sfx } from './fx.js';
 import { openWho } from './screens/profile.js';
 import { openStats, openGuild } from './screens/social.js';
@@ -129,6 +132,8 @@ export function initLobby() {
     shadow(W / 2, geom.y, big * 0.3);
     drawRig(hc, W / 2, geom.y, big, p.color, actorPose(actors[0], tm), { outfit: p.outfit, quality: 1, glow: 0.12 });
     hc.fillStyle = '#fff'; hc.font = 'bold 14px system-ui'; hc.textAlign = 'center'; hc.fillText(p.name || t('prof.name.ph'), W / 2, geom.y + 18);
+    const pet = petOf(settings().pet, kv.get('omnimath.owned', []));
+    drawPet(hc, pet.id, W / 2 + big * 0.36, geom.y - big * 0.72, big * 0.13, tm);
     const em = actors[0].em; if (em) { hc.font = `${Math.round(big * 0.2)}px system-ui`; hc.fillText(em.ico, W / 2 + big * 0.28, geom.y - big * 1.02 + Math.sin(tm * 6) * 4); }
     if (wheelOpen) positionWheel();
   };
@@ -156,7 +161,12 @@ export function initLobby() {
 
   // ---- robot compagnon ----
   let tip = 0;
-  const say = () => { $('lb-tip').textContent = t('lb.tip.' + (1 + (tip++ % TIPS))); };
+  const say = () => {
+    const pet = petOf(settings().pet, kv.get('omnimath.owned', []));
+    $('lb-bubble').querySelector('.lb-bot-ico')?.replaceChildren(pet.ico);
+    $('lb-tip').textContent = pet.price ? t(`sn.tip.${pet.id}.${1 + (tip++ % PET_TIPS)}`) : t('lb.tip.' + (1 + (tip++ % TIPS)));
+  };
+  document.addEventListener('omnimath:pet', () => { tip = 0; say(); });
   $('lb-bubble').onclick = say; say(); setInterval(() => { if (!$('menu').classList.contains('hidden')) say(); }, 14000);
 
   // ---- groupes de boutons (les boutons d'origine sont déplacés dans la feuille, leurs actions restent) ----
@@ -168,6 +178,7 @@ export function initLobby() {
   $('lb-sheet').addEventListener('click', (e) => { if (e.target === $('lb-sheet') || e.target.closest('#lb-sh-b button')) setTimeout(closeSheet, 0); });
   $('lb-forge').onclick = () => $('m-forge').click();
   $('lb-team').onclick = () => $('m-prof').click();
+  $('lb-season').onclick = () => openSeason('season');
   $('lb-stats').onclick = () => openStats();
   $('lb-guild').onclick = () => openGuild();
   import('./screens/profile.js').then((m) => { $('lb-wd').onclick = () => m.openWardrobe(0); });

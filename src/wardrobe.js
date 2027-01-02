@@ -31,6 +31,32 @@ export const ITEMS = [
   I('cape', 'cape_r', 'Cape rouge', 'Red cape', 'cape', '#b91c1c'), I('cape', 'cape_b', 'Cape bleue', 'Blue cape', 'cape', '#1d4ed8'), I('cape', 'cape_k', 'Cape noire', 'Black cape', 'cape', '#111827'),
   I('cape', 'cape_g', 'Cape dorée', 'Golden cape', 'cape', '#d97706'), I('cape', 'cape_w', 'Cape du souverain', 'Sovereign cape', 'long', '#f8fafc'),
 ];
+// Objets à mériter (v2.7) : rareté liée aux réussites du Duel éclair dans une compétence. [compétence, réussites, rareté]
+// Le serveur refait le même contrôle (LOCKED dans wsgi.py) : impossible de les porter en ligne sans les avoir gagnés.
+export const RARITY = { rare: 3, epic: 10, legend: 30 };
+const EARN = (axis, rank, slot, id, fr, en, shape, c, c2) => ITEMS.push({ ...I(slot, id, fr, en, shape, c, c2), axis, rank, need: RARITY[rank] });
+EARN('algebre', 'rare', 'face', 'alkhw', 'Lunettes d’Al-Khwarizmi', 'Al-Khwarizmi glasses', 'glasses', '#fbbf24');
+EARN('algebre', 'epic', 'shoes', 'galois', 'Baskets de Galois', 'Galois sneakers', 'shoe', '#8b5cf6');
+EARN('algebre', 'legend', 'top', 'noether', 'Veste de Noether', 'Noether jacket', 'long', '#4c1d95', '#fbbf24');
+EARN('analyse', 'rare', 'shoes', 'cauchy', 'Chaussures de Cauchy', 'Cauchy shoes', 'shoe', '#06b6d4');
+EARN('analyse', 'epic', 'cape', 'riemann', 'Cape de Riemann', 'Riemann cape', 'cape', '#0e7490');
+EARN('analyse', 'legend', 'head', 'euler', 'Couronne d’Euler', 'Euler crown', 'crown', '#22d3ee');
+EARN('ensembles', 'rare', 'top', 'venn', 'T-shirt de Venn', 'Venn tee', 'tee', '#14b8a6');
+EARN('ensembles', 'epic', 'cape', 'cantor', 'Cape de Cantor', 'Cantor cape', 'long', '#134e4a', '#5eead4');
+EARN('ensembles', 'legend', 'head', 'hilbert', 'Auréole de Hilbert', 'Hilbert halo', 'halo', '#5eead4');
+EARN('suites', 'rare', 'head', 'fibo', 'Bandeau de Fibonacci', 'Fibonacci headband', 'band', '#f59e0b');
+EARN('suites', 'epic', 'bottom', 'zenon', 'Pantalon de Zénon', 'Zeno trousers', 'pants', '#b45309');
+EARN('suites', 'legend', 'head', 'gauss', 'Chapeau de Gauss', 'Gauss hat', 'wizard', '#b45309', '#fde68a');
+// Boutique (v2.8) : jetons gagnés en jouant (missions, succès, saisons), jamais achetés. Mêmes prix que PRICES dans wsgi.py.
+const SHOP = (price, slot, id, fr, en, shape, c, c2) => ITEMS.push({ ...I(slot, id, fr, en, shape, c, c2), price });
+SHOP(40, 'top', 'tee_pi', 'T-shirt Pi', 'Pi tee', 'tee', '#f43f5e');
+SHOP(60, 'face', 'set_glasses', 'Lunettes des ensembles', 'Set glasses', 'glasses', '#2dd4bf');
+SHOP(80, 'head', 'cap_sigma', 'Casquette Sigma', 'Sigma cap', 'cap', '#f59e0b');
+SHOP(100, 'shoes', 'boot_delta', 'Bottes Delta', 'Delta boots', 'boot', '#0ea5e9');
+SHOP(120, 'bottom', 'gold_pants', 'Pantalon du nombre d’or', 'Golden ratio trousers', 'pants', '#ca8a04');
+SHOP(200, 'cape', 'frac_cape', 'Cape fractale', 'Fractal cape', 'long', '#312e81', '#a5b4fc');
+export const unlocked = (it, have = {}, owned = []) => (it.price ? owned.includes(it.id) : !it.axis || (have[it.axis] ?? 0) >= it.need);
+
 export const ITEM = Object.fromEntries(ITEMS.map((i) => [i.id, i]));
 export const itemsOf = (slot) => ITEMS.filter((i) => i.slot === slot);
 export const COLORS = ['#93c5fd', '#fca5a5', '#86efac', '#fde68a', '#c4b5fd', '#f9a8d4', '#fdba74', '#e2e8f0'];
